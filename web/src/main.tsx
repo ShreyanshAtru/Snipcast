@@ -115,7 +115,7 @@ function App(){
             <td>{p.title}</td>
             <td>{channels.find(c=>c.id===p.channel)?.name||p.channel}</td>
             <td>{new Date(p.scheduled).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</td>
-            <td>{p.url?<a href={p.url} target="_blank" rel="noreferrer">{p.state}</a>:<span className={'pill '+(p.state==='published'?'green':p.state==='scheduled'?'amber':p.state==='publish_failed'?'red':'')}>{p.state}</span>}</td>
+            <td>{p.url?<a href={p.url.replace('watch?v=','shorts/').replace('youtu.be/','youtube.com/shorts/')} target="_blank" rel="noreferrer" className="pill green" title="View Short on YouTube">▶ Shorts ↗</a>:<span className={'pill '+(p.state==='published'?'green':p.state==='scheduled'?'amber':p.state==='publish_failed'?'red':'')}>{p.state}</span>}</td>
             <td>
              {isEligible&&<button className="link" onClick={()=>openRescheduleModal([p.id])}>🔄 Reschedule</button>}
              {['unknown','submitting'].includes(p.state)&&<button className="link" onClick={()=>{const id=prompt('Inspect Postiz first. Enter the existing Postiz post ID to link (never a YouTube video ID).');if(id)act(async()=>{await api(`/publications/${p.id}/resolve`,{post_id:id});setSelected(await api('/jobs/'+selected.id))})}}>Link existing post</button>}

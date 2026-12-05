@@ -219,15 +219,21 @@ def reconcile(jid):
         if len(matches)!=1: continue
         r=matches[0]; state={'PUBLISHED':'published','ERROR':'publish_failed','QUEUE':'scheduled'}.get(r.get('state'))
         if state and state != p['state']:
-            with db.connect() as c: c.execute('UPDATE publications SET state=?,url=?,error=? WHERE id=?',(state,r.get('releaseURL'),str(r.get('error') or ''),p['id']))
+            raw_url = r.get('releaseURL') or ''
+            if 'watch?v=' in raw_url:
+                release_url = raw_url.replace('watch?v=', 'shorts/')
+            elif 'youtu.be/' in raw_url:
+                release_url = raw_url.replace('youtu.be/', 'youtube.com/shorts/')
+            else:
+                release_url = raw_url
+            with db.connect() as c: c.execute('UPDATE publications SET state=?,url=?,error=? WHERE id=?',(state,release_url,str(r.get('error') or ''),p['id']))
             
             part_num = clip_part_map.get(p.get('clip_id'), '')
             part_label = f"Part {part_num}" if part_num else (p.get('title') or 'Clip')
 
             # When published to YouTube: delete the local file and send alert
             if state == 'published':
-                release_url = r.get('releaseURL') or ''
-                db.event(jid, f"🎉 {part_label} is LIVE on YouTube! {release_url}")
+                db.event(jid, f"🎉 {part_label} is LIVE on YouTube Shorts! {release_url}")
                 
                 # 1. Delete local file from disk
                 with db.connect() as c:
