@@ -4,16 +4,16 @@ Snipcast turns a video on a user's computer into short vertical clips, then will
 
 ## Current state
 
-The current app runs locally. It uses native FFmpeg to create clips, tracks local batches, and writes a `handoff.json` containing clip paths, file sizes, SHA-256 checksums, and publishing metadata. Supabase email sign-in, user isolation, and direct resumable uploads of finished clips to private Storage are implemented. Hosted scheduling and live YouTube publishing are not implemented yet.
+The clipper runs locally. It uses native FFmpeg to create clips, tracks local batches, and writes a `handoff.json` containing clip paths, file sizes, SHA-256 checksums, and publishing metadata. Supabase email sign-in, user isolation, and direct resumable uploads of finished clips to private Storage are implemented. The hosted clip library and schedule editor are implemented in `hosted/`; apply their migration and complete the live two-user checkpoint using [`docs/HOSTED_SETUP.md`](docs/HOSTED_SETUP.md). YouTube OAuth and live publishing are not implemented yet.
 
-## Planned flow
+## Publishing flow
 
 ```text
 Local Snipcast UI and FFmpeg
   → upload finished clips to a private Supabase Storage bucket
   → Supabase Postgres stores batches, schedules, and publishing state
-  → hosted Snipcast UI lets the user manage and schedule their clips
-  → publisher worker uploads each clip to the user's connected YouTube channel
+  → hosted Snipcast UI lets the user manage and schedule their clips (implemented; live checkpoint pending)
+  → publisher worker uploads each clip to the user's connected YouTube channel (next tasks)
 ```
 
 Each user will sign in with Supabase Auth. Clips will live in one private bucket under a user-specific path such as `<user_id>/<batch_id>/<clip_id>.mp4`; Storage policies will restrict access to that user's files. Supabase login identifies the Snipcast user. Connecting a YouTube channel is a separate Google OAuth permission and is required for uploading to that channel.
@@ -40,6 +40,7 @@ Choose a source video and output directory, set a new folder name, clip length, 
 ## Main code entry points
 
 - `web/src/main.tsx`: current local React interface
+- `hosted/src/main.tsx`: hosted clip library and schedule editor
 - `app/main.py`: local FastAPI routes for login, browsing, batches, clips, and handoff download
 - `app/service.py`: batch validation and creation
 - `app/tasks.py`: local Celery jobs and FFmpeg processing
@@ -49,9 +50,10 @@ Choose a source video and output directory, set a new folder name, clip length, 
 - `app/google_oauth.py`, `app/google_drive.py`, `app/youtube.py`, `app/publisher.py`: isolated Google integration foundations; not connected to the UI or a hosted service yet
 - `docs/IMPLEMENTATION_TASKS.md`: prioritized build plan and first test checkpoint
 - `docs/SUPABASE_SETUP.md`: project configuration and two-user RLS checkpoint steps
+- `docs/HOSTED_SETUP.md`: hosted app setup and Task 3 schedule-isolation checkpoint
 
 The older Drive-first proposal in `docs/system-design-drive-youtube.md` is superseded by the Supabase plan above and the implementation checklist.
 
 ## Validation
 
-Build the frontend with `npm run build --prefix web`. Run backend tests with `python -m pytest` after installing the development test dependencies.
+Build the local frontend with `npm run build --prefix web` and the hosted frontend with `npm run build --prefix hosted`. Run backend tests with `python -m pytest` after installing the development test dependencies.

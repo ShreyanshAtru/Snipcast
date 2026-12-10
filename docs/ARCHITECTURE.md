@@ -18,13 +18,13 @@ flowchart TD
   Worker --> Manifest[handoff.json]
 ```
 
-The current app produces clips locally. The handoff manifest contains clip paths relative to its folder, hashes, sizes, and publication defaults. It does not transfer files to Drive or publish to YouTube yet.
+The local app produces clips and uploads staged MP4s directly from the browser to the user's private Supabase Storage bucket. The handoff manifest contains local clip paths, hashes, sizes, and publication defaults. The hosted app in `hosted/` lists staged clips and stores schedule rows in Supabase; it does not publish to YouTube yet.
 
 ## Target publishing flow
 
-The local app will upload finished clips and the manifest to a user-selected Drive folder. A hosted control plane will keep durable publication state and queue uploads. A worker will retrieve clips from Drive and use the user's Google OAuth grant to upload videos directly to YouTube. YouTube's `publishAt` field will handle future release times for private videos.
+The hosted control plane and publication table use the same Supabase Auth identities as the local clipper. RLS scopes batches, clips, schedules, and private files to the signed-in user. The next stages connect each user's YouTube channel through Google OAuth and add a separate durable worker that streams staged clips from Supabase Storage to YouTube. YouTube's `publishAt` field will handle future release times for private videos.
 
-Drive file IDs and checksums identify staged files; folder paths and filenames alone are not reliable identifiers. SQLite is suitable for the current single-user local app. The hosted service needs a durable database, encrypted per-user credentials, ownership checks, and a durable queue.
+Supabase object paths, clip IDs, and checksums identify staged files; paths and filenames alone are not sufficient publication state. SQLite remains the local clipper's job database. Supabase Postgres holds hosted schedules and publication state. Refresh tokens must be encrypted and remain server-side; the hosted browser uses only a publishable key.
 
 ## Failure handling
 
@@ -32,6 +32,6 @@ Queue delivery can repeat, so local jobs use saved clip state and file locks to 
 
 ## Scope and hosting boundary
 
-This is currently a single-operator local app. Native paths only exist on the computer running the local API and worker; a hosted function cannot read a user's computer folder by accepting a path string. Drive is the shared file handoff. Vercel can host API/control-plane requests, but large video transfer and long-running resumable uploads need an execution environment and storage strategy that support their size and duration.
+Native paths only exist on the computer running the local API and worker; a hosted function cannot read a user's computer folder by accepting a path string. Supabase Storage is the shared handoff. Vercel can host the static hosted app and control-plane requests; the YouTube transfer should run in a separate worker with durable job claims and resumable upload state.
 
 The local server binds to loopback, uses a password session, and restricts access to `MEDIA_ROOT`. Before multi-user hosting, add account ownership, encrypted credentials, upload grants, quotas, audit history, and a durable worker runtime.
