@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { CalendarClock, Check, Clapperboard, Clock3, Download, Film, LogOut, Pencil, Plus, RefreshCw, Trash2, Youtube } from 'lucide-react';
+import { ArrowRight, CalendarClock, Check, CheckCircle2, Clapperboard, Clock3, Download, Film, LockKeyhole, LogOut, Pencil, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2, Youtube } from 'lucide-react';
 import './style.css';
 
 type Batch = { id: string; title: string; description: string; created_at: string; status: string };
@@ -9,9 +9,14 @@ type Clip = { id: string; batch_id: string; part: number; duration_seconds: numb
 type Publication = {
   id: string; clip_id: string; scheduled_at: string; timezone: string; title: string;
   description: string; tags: string[]; visibility: 'private' | 'unlisted' | 'public';
-  made_for_kids: boolean; status: string; youtube_video_id: string | null; last_error: string | null;
+  made_for_kids: boolean; status: string; youtube_video_id: string | null; last_error: string | null; youtube_connection_id: string | null;
 };
-type Draft = { title: string; description: string; tags: string; visibility: 'private' | 'unlisted' | 'public'; made_for_kids: boolean; scheduledLocal: string };
+type YouTubeAccount = {
+  id: string; channelId: string; channelName: string; channelThumbnailUrl: string | null; googleAccount: string;
+  connectedAt: string; status: 'connected' | 'reauthorization_required' | 'disconnected'; scheduledCount: number;
+};
+type PendingChannel = { id: string; title: string; thumbnail_url: string | null };
+type Draft = { title: string; description: string; tags: string; visibility: 'private' | 'unlisted' | 'public'; made_for_kids: boolean; scheduledLocal: string; youtube_connection_id: string };
 
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -42,10 +47,18 @@ function App() {
   const [batches, setBatches] = useState<Batch[]>([]);
   const [clips, setClips] = useState<Clip[]>([]);
   const [publications, setPublications] = useState<Publication[]>([]);
+  const [youtubeAccounts, setYoutubeAccounts] = useState<YouTubeAccount[]>([]);
+  const [pendingGoogleAccount, setPendingGoogleAccount] = useState('');
+  const [pendingChannels, setPendingChannels] = useState<PendingChannel[]>([]);
+  const [pendingChannelIds, setPendingChannelIds] = useState<string[]>([]);
+  const [youtubeBusy, setYoutubeBusy] = useState(false);
+  const [view, setView] = useState<'library' | 'schedule' | 'connections'>('library');
+  const [connectionNotice, setConnectionNotice] = useState('');
   const [selected, setSelected] = useState<{ clip: Clip; publication?: Publication } | null>(null);
   const [draft, setDraft] = useState<Draft>(() => ({
     title: '', description: '', tags: '#Shorts', visibility: 'private', made_for_kids: false,
     scheduledLocal: localDateTime(new Date(Date.now() + 60 * 60 * 1000)),
+    youtube_connection_id: '',
   }));
 
   useEffect(() => {
@@ -61,7 +74,7 @@ function App() {
     const [batchResult, clipResult, publicationResult] = await Promise.all([
       supabase.from('batches').select('id,title,description,created_at,status').order('created_at', { ascending: false }),
       supabase.from('clips').select('id,batch_id,part,duration_seconds,size_bytes,status').eq('status', 'staged').order('part'),
-      supabase.from('publications').select('id,clip_id,scheduled_at,timezone,title,description,tags,visibility,made_for_kids,status,youtube_video_id,last_error').order('scheduled_at'),
+      supabase.from('publications').select('id,clip_id,scheduled_at,timezone,title,description,tags,visibility,made_for_kids,status,youtube_video_id,last_error,youtube_connection_id').order('scheduled_at'),
     ]);
     const failure = batchResult.error || clipResult.error || publicationResult.error;
     if (failure) throw failure;
@@ -83,6 +96,109 @@ function App() {
     return grouped;
   }, [clips]);
 
+  const youtubeApi = useCallback(async (path: string, method = 'GET', body?: unknown) => {
+    if (!session?.access_token) throw new Error('Sign in again to manage YouTube connections.');
+    const response = await fetch(`/api/youtube/${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${session.access_token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(payload?.error || `YouTube request failed (${response.status}).`);
+    return payload;
+  }, [session?.access_token]);
+
+  const refreshYoutubeAccounts = useCallback(async () => {
+    const payload = await youtubeApi('connections');
+    setYoutubeAccounts(payload.accounts || []);
+  }, [youtubeApi]);
+
+  const loadPendingYoutubeChannels = useCallback(async () => {
+    const payload = await youtubeApi('pending');
+    setPendingGoogleAccount(payload.googleAccount || '');
+    setPendingChannels(payload.channels || []);
+    setPendingChannelIds((payload.channels || []).map((channel: PendingChannel) => channel.id));
+  }, [youtubeApi]);
+
+  useEffect(() => {
+    if (!session) return;
+    refreshYoutubeAccounts().catch((reason: any) => setConnectionNotice(reason.message || 'YouTube connection service is not available.'));
+    const params = new URLSearchParams(window.location.search);
+    const youtubeResult = params.get('youtube');
+    const oauthError = params.get('youtube_error');
+    if (youtubeResult === 'choose') {
+      setView('connections');
+      loadPendingYoutubeChannels().catch((reason: any) => setConnectionNotice(reason.message || 'Could not load the channels Google authorized.'));
+    } else if (youtubeResult === 'connected') {
+      setView('connections');
+      setConnectionNotice('YouTube channel connected.');
+    } else if (oauthError) {
+      const messages: Record<string, string> = {
+        access_denied: 'Google authorization was cancelled. No channel was connected.',
+        expired_state: 'The Google authorization expired. Start the connection again.',
+        missing_refresh_token: 'Google did not return offline access. Retry authorization and approve access.',
+        missing_scope: 'YouTube upload and channel-read access are required to connect.',
+        no_channel: 'No YouTube channel was found for this Google account.',
+        identity_unavailable: 'Google did not return a verified account identity.',
+        invalid_callback: 'The Google authorization response was incomplete.',
+        oauth_failed: 'Google authorization could not be completed.',
+        callback_failed: 'YouTube authorization could not be completed. Please try again.',
+      };
+      setView('connections');
+      setConnectionNotice(messages[oauthError] || 'YouTube authorization failed. Please try again.');
+    }
+    if (youtubeResult || oauthError) window.history.replaceState({}, '', window.location.pathname);
+  }, [session?.access_token, refreshYoutubeAccounts, loadPendingYoutubeChannels]);
+
+  async function startYoutubeConnect() {
+    setYoutubeBusy(true); setConnectionNotice('');
+    try {
+      const payload = await youtubeApi('connect', 'POST', {});
+      if (!payload.authorization_url) throw new Error('Google authorization URL was not returned.');
+      window.location.assign(payload.authorization_url);
+    } catch (reason: any) { setConnectionNotice(reason.message || 'Could not start Google authorization.'); }
+    finally { setYoutubeBusy(false); }
+  }
+
+  async function finishYoutubeConnect(event: React.FormEvent) {
+    event.preventDefault(); setYoutubeBusy(true); setConnectionNotice('');
+    try {
+      await youtubeApi('pending', 'POST', { channel_ids: pendingChannelIds });
+      setPendingGoogleAccount(''); setPendingChannels([]); setPendingChannelIds([]);
+      await refreshYoutubeAccounts();
+      setConnectionNotice('YouTube channel connection saved.');
+      window.history.replaceState({}, '', window.location.pathname);
+    } catch (reason: any) { setConnectionNotice(reason.message || 'Could not save the selected YouTube channels.'); }
+    finally { setYoutubeBusy(false); }
+  }
+
+  async function cancelPendingYoutubeConnect() {
+    setYoutubeBusy(true);
+    try { await youtubeApi('pending', 'DELETE'); }
+    catch (reason: any) { setConnectionNotice(reason.message || 'Could not clear the pending channel selection.'); }
+    finally { setPendingGoogleAccount(''); setPendingChannels([]); setPendingChannelIds([]); setYoutubeBusy(false); }
+  }
+
+  async function disconnectYoutubeAccount(account: YouTubeAccount) {
+    setYoutubeBusy(true); setConnectionNotice('');
+    try {
+      await youtubeApi('disconnect', 'POST', { id: account.id });
+      await refreshYoutubeAccounts();
+      setConnectionNotice(`${account.channelName} disconnected. Existing schedules remain assigned to that channel.`);
+    } catch (reason: any) { setConnectionNotice(reason.message || 'Could not disconnect this channel.'); }
+    finally { setYoutubeBusy(false); }
+  }
+
+  async function checkYoutubeAccount(account: YouTubeAccount) {
+    setYoutubeBusy(true); setConnectionNotice('Checking YouTube authorization…');
+    try {
+      await youtubeApi('refresh', 'POST', { id: account.id });
+      await refreshYoutubeAccounts();
+      setConnectionNotice(`${account.channelName} authorization is active.`);
+    } catch (reason: any) { await refreshYoutubeAccounts().catch(() => {}); setConnectionNotice(reason.message || 'Could not refresh this connection.'); }
+    finally { setYoutubeBusy(false); }
+  }
+
   async function submitAuth(event: React.FormEvent) {
     event.preventDefault(); if (!supabase) return;
     setBusy(true); setError(''); setMessage('');
@@ -98,17 +214,25 @@ function App() {
 
   function openComposer(clip: Clip, publication?: Publication) {
     setError(''); setMessage(''); setSelected({ clip, publication });
+    setView('schedule');
     const local = publication ? localDateTime(new Date(publication.scheduled_at)) : localDateTime(new Date(Date.now() + 60 * 60 * 1000));
     setDraft({
       title: publication?.title || `${batchById.get(clip.batch_id)?.title || 'Clip'} — Part ${clip.part}`,
       description: publication?.description || batchById.get(clip.batch_id)?.description || '',
       tags: publication?.tags?.join(', ') || '#Shorts', visibility: publication?.visibility || 'private',
       made_for_kids: publication?.made_for_kids || false, scheduledLocal: local,
+      youtube_connection_id: publication?.youtube_connection_id || (youtubeAccounts.filter((account) => account.status === 'connected').length === 1 ? youtubeAccounts.find((account) => account.status === 'connected')?.id || '' : ''),
     });
   }
 
   async function saveSchedule(event: React.FormEvent) {
     event.preventDefault(); if (!supabase || !selected) return;
+    const hasConnectedAccount = youtubeAccounts.some((account) => account.status === 'connected');
+    const pinnedDisconnected = selected.publication?.youtube_connection_id && youtubeAccounts.some((account) => account.id === selected.publication?.youtube_connection_id && account.status !== 'connected');
+    if (hasConnectedAccount && !draft.youtube_connection_id && (!selected.publication || !selected.publication.youtube_connection_id)) { setError('Choose the YouTube channel for this schedule.'); return; }
+    if (draft.youtube_connection_id && !youtubeAccounts.some((account) => account.id === draft.youtube_connection_id && (account.status === 'connected' || (pinnedDisconnected && account.id === selected.publication?.youtube_connection_id)))) {
+      setError('Choose an active YouTube channel, or reconnect the channel already assigned to this schedule.'); return;
+    }
     const scheduledAt = new Date(draft.scheduledLocal);
     if (!Number.isFinite(scheduledAt.valueOf()) || scheduledAt <= new Date()) { setError('Choose a schedule time in the future.'); return; }
     setBusy(true); setError('');
@@ -117,6 +241,7 @@ function App() {
       title: draft.title.trim(), description: draft.description.trim(),
       tags: draft.tags.split(',').map((tag) => tag.trim()).filter(Boolean),
       visibility: draft.visibility, made_for_kids: draft.made_for_kids,
+      youtube_connection_id: draft.youtube_connection_id || null,
     };
     try {
       const result = selected.publication
@@ -149,51 +274,63 @@ function App() {
 
   if (!supabase) return <main className="config-screen"><section className="auth-card"><Brand /><h1>Connect your Supabase project</h1><p>Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> in the hosted app environment.</p></section></main>;
   if (loading) return <main className="config-screen"><p>Loading Snipcast…</p></main>;
-  if (!session) return <main className="config-screen"><section className="auth-card"><Brand /><h1>{signup ? 'Create your account' : 'Welcome back'}</h1><p>Sign in to view your private clips and manage schedules.</p><form onSubmit={submitAuth}>
+  if (!session) return <main className="auth-layout"><section className="auth-showcase"><Brand /><div className="showcase-copy"><span className="showcase-kicker"><Sparkles size={14} /> YOUR CLIPS, READY FOR WHAT'S NEXT</span><h2>Make your best moments impossible to miss.</h2><p>Clip on your computer. Keep your videos private. Plan each release from one calm workspace.</p><div className="showcase-window"><div className="window-top"><span /><span /><span /><small>SNIPCAST · CLIP LIBRARY</small></div><div className="window-content"><div className="mock-video"><Film size={25} /><span>PART 01</span></div><div className="mock-lines"><b>One great moment</b><i /><i /><em><CalendarClock size={13} /> READY TO SCHEDULE</em></div></div></div><div className="showcase-foot"><span><ShieldCheck size={15} /> Private by default</span><span>FFmpeg stays local</span></div></div></section><section className="auth-side"><div className="auth-card"><span className="auth-eyebrow">SNIPCAST ACCOUNT</span><h1>{signup ? 'Create your account' : 'Welcome back'}</h1><p>Sign in to view your private clips and manage schedules.</p><form onSubmit={submitAuth}>
     <label>Email<input type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
     <label>Password<input type="password" autoComplete={signup ? 'new-password' : 'current-password'} minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
     {error && <div className="alert error" role="alert">{error}</div>}{message && <div className="alert success" role="status">{message}</div>}
     <button className="primary wide" disabled={busy}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}</button>
-  </form><button className="text-button" onClick={() => { setSignup(!signup); setError(''); setMessage(''); }}>{signup ? 'Already have an account? Sign in' : 'New to Snipcast? Create an account'}</button></section></main>;
+  </form><button className="text-button" onClick={() => { setSignup(!signup); setError(''); setMessage(''); }}>{signup ? 'Already have an account? Sign in' : 'New to Snipcast? Create an account'}</button><div className="auth-trust"><ShieldCheck size={15} /> Your account only sees your own clips and schedules.</div></div></section></main>;
 
   return <div className="app-shell">
-    <aside className="sidebar"><Brand /><div className="side-label">YOUR WORKSPACE</div><div className="side-nav active"><Film size={17} /> Clip library</div><button className="side-nav side-nav-button" onClick={() => document.getElementById('schedule-queue')?.scrollIntoView({ behavior: 'smooth' })}><CalendarClock size={17} /> Schedule <span>{publications.filter((job) => job.status === 'queued').length}</span></button><div className="side-bottom"><Youtube size={17} /><div>YouTube connection<small>Connect in the next step</small></div></div></aside>
-    <main className="main-area"><header><div><span className="crumb">Snipcast</span><span className="crumb-sep">/</span> Clip library</div><div className="user-menu"><span>{session.user.email}</span><button className="icon-button" title="Sign out" onClick={() => supabase.auth.signOut()}><LogOut size={17} /></button></div></header>
-      <section className="content"><div className="page-heading"><div><div className="eyebrow">YOUR CLOUD LIBRARY</div><h1>Clips & schedule</h1><p>Review clips staged from your local Snipcast app and plan when they should publish.</p></div><button className="secondary" onClick={() => refresh().catch((reason: any) => setError(reason.message))}><RefreshCw size={15} /> Refresh</button></div>
-      {error && <div className="alert error" role="alert">{error}</div>}{message && <div className="alert success" role="status"><Check size={16} />{message}</div>}
-      <div className="summary-grid"><div className="summary-card"><span>Ready clips</span><strong>{clips.length}</strong><small>Private in your Supabase library</small></div><div className="summary-card"><span>Upcoming schedules</span><strong>{publications.filter((job) => job.status === 'queued').length}</strong><small>Saved and waiting for publisher setup</small></div><div className="summary-card"><span>Connected channel</span><strong className="not-connected">Not connected</strong><small>YouTube OAuth is the next task</small></div></div>
-      <section className="library-section"><div className="section-heading"><div><h2>Your staged clips</h2><p>Only completed uploads are available to schedule.</p></div></div>
-        {batches.length === 0 && <div className="empty"><Clapperboard size={34} /><h3>No uploaded batches yet</h3><p>Sign in to your local clipper, finish a batch, and choose <strong>Upload ready clips</strong>.</p></div>}
-        {batches.length > 0 && clips.length === 0 && <div className="empty"><Film size={34} /><h3>No staged clips yet</h3><p>Your batches will appear here after the local clipper finishes uploading and verifies the clips.</p></div>}
-        {batches.map((batch) => {
-          const batchClips = clipsByBatch.get(batch.id) || [];
-          if (!batchClips.length) return null;
-          return <article className="batch-card" key={batch.id}><div className="batch-heading"><div><span className="batch-icon"><Film size={17} /></span><div><h3>{batch.title || 'Untitled batch'}</h3><p>{batchClips.length} ready {batchClips.length === 1 ? 'clip' : 'clips'} · added {prettyDate(batch.created_at)}</p></div></div><span className="status-pill">Ready</span></div>
-            <div className="clip-list">{batchClips.map((clip) => {
-              const publication = publicationByClip.get(clip.id);
-              return <div className="clip-row" key={clip.id}><div className="clip-thumb"><Film size={19} /><span>Part {clip.part}</span></div><div className="clip-info"><strong>{batch.title || 'Clip'} — Part {clip.part}</strong><small>{clip.duration_seconds ? `${Math.round(clip.duration_seconds)} sec · ` : ''}{formatBytes(clip.size_bytes)}</small></div>
-                {publication ? <div className="schedule-summary"><span className={`status-pill ${publication.status}`}>{publication.status}</span><small>{prettyDate(publication.scheduled_at, publication.timezone)}</small></div> : <span className="not-scheduled">Not scheduled</span>}
-                <div className="row-actions"><button className="icon-button" title="Download clip" onClick={() => downloadClip(clip)}><Download size={16} /></button>{publication?.status === 'queued' ? <><button className="icon-button" title="Edit schedule" onClick={() => openComposer(clip, publication)}><Pencil size={16} /></button><button className="icon-button danger-icon" title="Cancel schedule" disabled={busy} onClick={() => cancelSchedule(publication)}><Trash2 size={16} /></button></> : !publication && <button className="small-primary" onClick={() => openComposer(clip)}><Plus size={15} /> Schedule</button>}</div>
-              </div>;
-            })}</div>
-          </article>;
-        })}
-      </section>
-      <section id="schedule-queue" className="schedule-section"><div className="section-heading"><div><h2>Publication queue</h2><p>Times are shown in {timezone}; stored in UTC with the timezone recorded.</p></div></div>
-        {publications.length === 0 ? <div className="queue-empty"><Clock3 size={17} /> No schedules yet.</div> : <div className="queue-list">{[...publications].sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at)).map((job) => {
-          const clip = clips.find((item) => item.id === job.clip_id); const batch = clip ? batchById.get(clip.batch_id) : undefined;
-          return <div className="queue-row" key={job.id}><div className="queue-date"><strong>{prettyDate(job.scheduled_at, job.timezone)}</strong><small>{job.timezone}</small></div><div className="queue-title"><strong>{job.title}</strong><small>{batch?.title || 'Clip'} · Part {clip?.part ?? '—'} · {job.visibility}</small></div><span className={`status-pill ${job.status}`}>{job.status}</span>{job.status === 'cancelled' && <span className="muted-label">Cancelled</span>}{job.youtube_video_id && <a href={`https://youtube.com/watch?v=${job.youtube_video_id}`} target="_blank" rel="noreferrer">Open video</a>}{job.last_error && <span className="error-detail" title={job.last_error}>Needs attention</span>}</div>;
-        })}</div>}
-      </section>
-      <footer><span>Local FFmpeg clipping</span><span>Private cloud clip library</span><span>Publisher setup next</span></footer></section>
+    <div className="app-topbar"><div className="app-topbar-inner"><Brand /><nav className="primary-nav" aria-label="Main navigation">
+      <button className={view === 'library' ? 'active' : ''} onClick={() => setView('library')}><Film size={17} /> Library</button>
+      <button className={view === 'schedule' ? 'active' : ''} onClick={() => setView('schedule')}><CalendarClock size={17} /> Schedule <span className="nav-count">{publications.filter((job) => job.status === 'queued').length}</span></button>
+      <button className={view === 'connections' ? 'active' : ''} onClick={() => { setView('connections'); setConnectionNotice(''); }}><Youtube size={17} /> Connections</button>
+    </nav><div className="topbar-actions"><span className="service-state"><span className="status-dot" />{youtubeAccounts.some((account) => account.status === 'connected') ? `${youtubeAccounts.filter((account) => account.status === 'connected').length} channel${youtubeAccounts.filter((account) => account.status === 'connected').length === 1 ? '' : 's'} connected` : 'YouTube not connected'}</span><span className="account-email">{session.user.email}</span><button className="icon-button" title="Sign out" onClick={() => supabase.auth.signOut()}><LogOut size={17} /></button></div></div></div>
+    <main className="main-area">
+      {view === 'library' ? <section className="content redesign-content">
+        {error && <div className="alert error" role="alert">{error}</div>}{message && <div className="alert success" role="status"><Check size={16} />{message}</div>}
+        <div className="design-heading"><div><div className="eyebrow">YOUR CLOUD LIBRARY</div><h1>Every clip, ready to ship.</h1><p>Review clips staged from your Snipcast clipper and plan when they should publish.</p></div><button className="secondary" onClick={() => refresh().catch((reason: any) => setError(reason.message))}><RefreshCw size={15} /> Refresh</button></div>
+        <div className="summary-grid"><div className="summary-card"><span>READY CLIPS</span><strong>{clips.length}</strong><small>Completed uploads, ready to schedule</small></div><div className="summary-card"><span>UPCOMING SCHEDULES</span><strong>{publications.filter((job) => job.status === 'queued').length}</strong><small>Saved in your publishing queue</small></div><div className="summary-card"><span>CONNECTED CHANNELS</span><strong className="not-connected">{youtubeAccounts.length || 'None yet'}</strong><small>{youtubeAccounts.length ? 'Choose a destination per clip' : 'Connect channels from Connections'}</small></div></div>
+        <section id="clip-library" className="library-section redesign-section"><div className="section-heading"><div><div className="eyebrow">YOUR CLOUD LIBRARY</div><h2>Your staged clips</h2><p>Only completed uploads are available to schedule.</p></div><span className="library-count">{clips.length} {clips.length === 1 ? 'clip' : 'clips'} ready</span></div>
+          {batches.length === 0 && <div className="empty"><Clapperboard size={34} /><h3>No uploaded batches yet</h3><p>Sign in to your local clipper, finish a batch, and choose <strong>Upload ready clips</strong>.</p></div>}
+          {batches.length > 0 && clips.length === 0 && <div className="empty"><Film size={34} /><h3>No staged clips yet</h3><p>Your batches will appear here after the local clipper finishes uploading and verifies the clips.</p></div>}
+          {batches.map((batch) => {
+            const batchClips = clipsByBatch.get(batch.id) || [];
+            if (!batchClips.length) return null;
+            return <article className="batch-card" key={batch.id}><div className="batch-heading"><div><span className="batch-icon"><Film size={17} /></span><div><h3>{batch.title || 'Untitled batch'}</h3><p>{batchClips.length} ready {batchClips.length === 1 ? 'clip' : 'clips'} · added {prettyDate(batch.created_at)}</p></div></div><span className="status-pill">Ready</span></div>
+              <div className="clip-list">{batchClips.map((clip) => {
+                const publication = publicationByClip.get(clip.id);
+                return <div className="clip-row" key={clip.id}><div className="clip-thumb"><Film size={19} /><span>Part {clip.part}</span></div><div className="clip-info"><strong>{batch.title || 'Clip'} — Part {clip.part}</strong><small>{clip.duration_seconds ? `${Math.round(clip.duration_seconds)} sec · ` : ''}{formatBytes(clip.size_bytes)}</small></div>
+                  {publication ? <div className="schedule-summary"><span className={`status-pill ${publication.status}`}>{publication.status}</span><small>{prettyDate(publication.scheduled_at, publication.timezone)}</small></div> : <span className="not-scheduled">Not scheduled</span>}
+                  <div className="row-actions"><button className="icon-button" title="Download clip" onClick={() => downloadClip(clip)}><Download size={16} /></button>{publication?.status === 'queued' ? <><button className="icon-button" title="Edit schedule" onClick={() => openComposer(clip, publication)}><Pencil size={16} /></button><button className="icon-button danger-icon" title="Cancel schedule" disabled={busy} onClick={() => cancelSchedule(publication)}><Trash2 size={16} /></button></> : !publication && <button className="small-primary" onClick={() => openComposer(clip)}><Plus size={15} /> Schedule</button>}</div>
+                </div>;
+              })}</div>
+            </article>;
+          })}
+        </section><footer><span>Local FFmpeg clipping</span><span>Private cloud clip library</span><span>Publisher setup next</span></footer>
+      </section> : view === 'schedule' ? <section className="content redesign-content schedule-page">
+        {error && <div className="alert error" role="alert">{error}</div>}{message && <div className="alert success" role="status"><Check size={16} />{message}</div>}
+        <div className="design-heading"><div><div className="eyebrow">PUBLISHING</div><h1>Your publishing runway.</h1><p>Times are shown in {timezone}; saved in UTC with the timezone recorded.</p></div></div>
+        <div className="schedule-readiness" role="status"><span className="readiness-icon"><CalendarClock size={19} /></span><div><strong>YouTube publishing is not active yet.</strong><p>You can save schedules in Snipcast now. Automatic uploads will start after the durable publisher is implemented.</p></div><button className="text-link" onClick={() => setView('connections')}>View connections <ArrowRight size={15} /></button></div>
+        <div className="schedule-workspace"><section className="schedule-editor-card"><div className="section-heading"><div><div className="eyebrow">PLAN A RELEASE</div><h2>{selected?.publication ? 'Edit schedule' : 'New schedule'}</h2></div></div>
+          {!selected ? <div className="clip-select-state"><label htmlFor="schedule-clip">Clip</label><select id="schedule-clip" value="" onChange={(event) => { const clip = clips.find((item) => item.id === event.target.value); if (clip) openComposer(clip); }}><option value="">Choose a staged clip</option>{clips.filter((clip) => !publicationByClip.has(clip.id)).map((clip) => <option key={clip.id} value={clip.id}>{batchById.get(clip.batch_id)?.title || 'Clip'} — Part {clip.part}</option>)}</select>{clips.filter((clip) => !publicationByClip.has(clip.id)).length === 0 && <p className="form-hint">No unscheduled clips are available. Upload clips from the local clipper or edit a queued schedule.</p>}</div> : <><div className="selected-clip-strip"><span className="clip-thumb"><Film size={18} /><span>Part {selected.clip.part}</span></span><div><strong>{batchById.get(selected.clip.batch_id)?.title || 'Clip'} — Part {selected.clip.part}</strong><small>{selected.publication ? 'Editing a saved schedule' : 'Ready to schedule'}</small></div><button type="button" className="text-link" onClick={() => setSelected(null)}>Change</button></div>
+          <form className="inline-schedule-form" onSubmit={saveSchedule}><label>Title<input maxLength={100} required value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></label><label>Description<textarea rows={3} value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} /></label><label>Tags <small>comma separated</small><input value={draft.tags} onChange={(event) => setDraft({ ...draft, tags: event.target.value })} placeholder="#Shorts, travel" /></label><div className="form-grid"><label>Publish at<input type="datetime-local" required value={draft.scheduledLocal} onChange={(event) => setDraft({ ...draft, scheduledLocal: event.target.value })} /></label><label>Visibility<select value={draft.visibility} onChange={(event) => setDraft({ ...draft, visibility: event.target.value as Draft['visibility'] })}><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select></label></div>{(youtubeAccounts.some((account) => account.status === 'connected') || youtubeAccounts.some((account) => account.id === selected.publication?.youtube_connection_id)) ? <label>YouTube channel<select required={youtubeAccounts.some((account) => account.status === 'connected') && (!selected.publication || !selected.publication.youtube_connection_id)} value={draft.youtube_connection_id} onChange={(event) => setDraft({ ...draft, youtube_connection_id: event.target.value })}><option value="">Choose a channel</option>{youtubeAccounts.filter((account) => account.status === 'connected' || account.id === selected.publication?.youtube_connection_id).map((account) => <option key={account.id} value={account.id}>{account.channelName}{account.status === 'connected' ? '' : ' · reconnect required'}</option>)}</select></label> : <div className="destination-note"><Youtube size={16} /><span>No YouTube channel is connected. You can save this schedule now and assign a channel after connecting one.</span></div>}<label className="checkbox"><input type="checkbox" checked={draft.made_for_kids} onChange={(event) => setDraft({ ...draft, made_for_kids: event.target.checked })} /> This video is made for kids</label><p className="timezone-note"><Clock3 size={14} /> Schedule time will be converted from {timezone} to UTC.</p><div className="composer-actions"><button type="button" className="secondary" onClick={() => setSelected(null)}>Clear</button><button className="primary" disabled={busy}>{busy ? 'Saving…' : selected.publication ? 'Save changes' : 'Save schedule'}</button></div></form></>}
+        </section><section className="schedule-queue-card"><div className="section-heading"><div><div className="eyebrow">YOUR PLAN</div><h2>Publication queue</h2></div><span className="library-count">{publications.filter((job) => job.status === 'queued').length} upcoming</span></div>
+          {publications.length === 0 ? <div className="queue-empty"><Clock3 size={17} /> No schedules yet. Pick a staged clip to plan its release.</div> : <div className="timeline-list">{[...publications].sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at)).map((job) => { const clip = clips.find((item) => item.id === job.clip_id); const batch = clip ? batchById.get(clip.batch_id) : undefined; const targetChannel = youtubeAccounts.find((account) => account.id === job.youtube_connection_id); return <article className="timeline-item" key={job.id}><span className="timeline-marker" /><div className="timeline-date"><strong>{prettyDate(job.scheduled_at, job.timezone)}</strong><small>{job.timezone}</small></div><div className="timeline-main"><div className="timeline-title-row"><strong>{job.title}</strong><span className={`status-pill ${job.status}`}>{job.status}</span></div><p>{batch?.title || 'Clip'} · Part {clip?.part ?? '—'} · {job.visibility}{targetChannel ? ` · ${targetChannel.channelName}` : ' · No channel selected'}</p>{targetChannel && targetChannel.status !== 'connected' && <small className="error-detail">This schedule is pinned to {targetChannel.channelName}, which is disconnected. Reconnect it to keep this schedule usable.</small>}{job.last_error && <small className="error-detail">Needs attention: {job.last_error}</small>}{job.youtube_video_id && <a href={`https://youtube.com/watch?v=${job.youtube_video_id}`} target="_blank" rel="noreferrer">Open video</a>}<div className="timeline-actions">{job.status === 'queued' && clip && <button className="text-link" onClick={() => openComposer(clip, job)}><Pencil size={13} /> Edit</button>}{job.status === 'queued' && <button className="text-link cancel-link" disabled={busy} onClick={() => cancelSchedule(job)}><Trash2 size={13} /> Cancel</button>}</div></div></article>; })}</div>}
+        </section></div><footer><span>Schedules are saved to your account</span><span>Publishing setup is still in progress</span></footer>
+      </section> : <section className="content connections-content redesign-content">
+        <div className="page-heading connection-heading"><div><div className="eyebrow">ACCOUNT SETTINGS · CHANNELS</div><h1>Your YouTube accounts</h1><p>Connect every channel you manage, then choose the right one for each scheduled clip.</p></div><span className="connection-state"><span className="status-dot" /> {youtubeAccounts.filter((account) => account.status === 'connected').length} active {youtubeAccounts.filter((account) => account.status === 'connected').length === 1 ? 'channel' : 'channels'}</span></div>
+        {connectionNotice && <div className="connection-notice" role="status"><ShieldCheck size={17} /><div><strong>{connectionNotice}</strong><span>Disconnecting removes that channel’s saved Snipcast token. You can also remove Snipcast’s access from your Google Account settings.</span></div><button className="icon-button" onClick={() => setConnectionNotice('')} aria-label="Dismiss message">×</button></div>}
+        <section className="connection-hero"><div className="connection-hero-copy"><span className="connection-kicker"><Youtube size={14} /> MULTI-CHANNEL WORKSPACE</span><h2>Every channel, in one calm workspace.</h2><p>Connect multiple YouTube accounts and select the right destination when you schedule each clip.</p><button className="connect-button" disabled={youtubeBusy} onClick={startYoutubeConnect}><Youtube size={17} /> {youtubeBusy ? 'Opening Google…' : youtubeAccounts.length ? 'Add another account' : 'Connect your first account'} <ArrowRight size={16} /></button><small className="connect-caption">Google asks you to approve access; Snipcast never receives your password.</small></div><div className="connection-orbit" aria-hidden="true"><span className="orbit-ring orbit-ring-a" /><span className="orbit-ring orbit-ring-b" /><div className="youtube-tile"><Youtube size={38} fill="currentColor" /><span>YOUR CHANNELS</span></div><span className="orbit-check"><Check size={14} /></span></div></section>
+        {pendingChannels.length > 0 && <section className="oauth-pending-card"><div><span className="eyebrow">GOOGLE AUTHORIZED</span><h2>Choose channels to connect</h2><p>Google account: <strong>{pendingGoogleAccount}</strong>. Select the channels this Snipcast account may publish to.</p></div><form onSubmit={finishYoutubeConnect}><div className="pending-channel-grid">{pendingChannels.map((channel) => <label className="pending-channel-option" key={channel.id}><input type="checkbox" checked={pendingChannelIds.includes(channel.id)} onChange={(event) => setPendingChannelIds((current) => event.target.checked ? [...new Set([...current, channel.id])] : current.filter((id) => id !== channel.id))} /><span className="pending-channel-avatar">{channel.thumbnail_url ? <img src={channel.thumbnail_url} alt="" /> : <Youtube size={18} />}</span><span><strong>{channel.title}</strong><small>{channel.id}</small></span></label>)}</div><div className="pending-actions"><button type="button" className="secondary" disabled={youtubeBusy} onClick={cancelPendingYoutubeConnect}>Cancel</button><button className="primary" disabled={youtubeBusy || pendingChannelIds.length === 0}>{youtubeBusy ? 'Saving…' : `Connect ${pendingChannelIds.length} channel${pendingChannelIds.length === 1 ? '' : 's'}`}</button></div></form></section>}
+        <div className="connection-grid"><section className="connection-card current-connection"><div className="connection-card-heading"><div><span className="eyebrow">CHANNEL MANAGER</span><h2>Connected accounts</h2></div><span className="status-pill">{youtubeAccounts.filter((account) => account.status === 'connected').length} active</span></div>{youtubeAccounts.length === 0 ? <div className="channel-empty"><div className="channel-avatar"><Youtube size={25} /></div><div><strong>No YouTube accounts yet</strong><p>Each channel you connect will appear here with its own status and schedule count.</p></div></div> : <div className="channel-list">{youtubeAccounts.map((account) => <article className="connected-channel-row" key={account.id}><div className="channel-avatar">{account.channelThumbnailUrl ? <img src={account.channelThumbnailUrl} alt="" /> : <Youtube size={22} />}</div><div className="connected-channel-main"><strong>{account.channelName}</strong><small>{account.googleAccount} · {account.scheduledCount} upcoming</small><small>{account.status === 'disconnected' ? 'Disconnected' : `Connected ${prettyDate(account.connectedAt)}`}</small></div><span className={`status-pill ${account.status === 'connected' ? 'uploaded' : 'disconnected'}`}>{account.status === 'connected' ? 'Connected' : account.status === 'disconnected' ? 'Disconnected' : 'Reconnect'}</span>{account.status === 'connected' && <button className="secondary account-action" disabled={youtubeBusy} onClick={() => checkYoutubeAccount(account)}>Check</button>}{account.status !== 'connected' ? <button className="secondary account-action" disabled={youtubeBusy} onClick={startYoutubeConnect}>Reconnect</button> : <button className="text-link account-action disconnect-action" disabled={youtubeBusy} onClick={() => disconnectYoutubeAccount(account)}>Disconnect</button>}</article>)}</div>}<div className="channel-empty-actions"><span>Each schedule can target a different connected channel.</span><button className="secondary" disabled={youtubeBusy} onClick={startYoutubeConnect}><Plus size={14} /> Add account</button></div></section>
+          <section className="connection-card privacy-card"><div className="privacy-icon"><ShieldCheck size={20} /></div><span className="eyebrow">MULTIPLE CHANNELS</span><h2>Separate connections</h2><p>Each channel is stored as its own connection. Refresh tokens are encrypted on the server and never returned to the browser.</p><div className="privacy-points"><div><CheckCircle2 size={15} /><span>Connect more than one channel</span></div><div><CheckCircle2 size={15} /><span>Choose a destination for each schedule</span></div><div><CheckCircle2 size={15} /><span>Manage or reconnect channels separately</span></div></div></section></div>
+        <section className="connection-steps"><div className="section-heading"><div><div className="eyebrow">CONNECTION FLOW</div><h2>What happens when you connect</h2><p>Each channel gets its own connection and schedule destination.</p></div></div><div className="steps-grid"><article><span>01</span><div className="step-icon"><LockKeyhole size={18} /></div><h3>Approve on Google</h3><p>Sign in to Google and review the access Snipcast requests.</p></article><article><span>02</span><div className="step-icon"><Youtube size={18} /></div><h3>Choose your channel</h3><p>Confirm which YouTube channel should receive your clips.</p></article><article><span>03</span><div className="step-icon"><CalendarClock size={18} /></div><h3>Schedule with confidence</h3><p>Pick a release time for each staged clip from your library.</p></article></div></section>
+        <div className="connection-footnote"><ShieldCheck size={16} /><span>Disconnecting a channel keeps existing schedules assigned to that channel. Reconnect it or update each schedule yourself.</span></div>
+        <footer><span>Local FFmpeg clipping</span><span>Private cloud clip library</span><span>Encrypted Google tokens</span></footer>
+      </section>}
     </main>
-    {selected && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelected(null); }}><section className="composer" role="dialog" aria-modal="true" aria-labelledby="composer-title"><div className="composer-heading"><div><div className="eyebrow">CLIP {selected.clip.part}</div><h2 id="composer-title">{selected.publication ? 'Edit schedule' : 'Schedule this clip'}</h2><p>{batchById.get(selected.clip.batch_id)?.title || 'Your clip'} · part {selected.clip.part}</p></div><button className="icon-button" onClick={() => setSelected(null)} aria-label="Close">×</button></div>
-      <form onSubmit={saveSchedule}><label>Title<input maxLength={100} required value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></label><label>Description<textarea rows={3} value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} /></label><label>Tags <small>comma separated</small><input value={draft.tags} onChange={(event) => setDraft({ ...draft, tags: event.target.value })} placeholder="#Shorts, travel" /></label>
-        <div className="form-grid"><label>Visibility<select value={draft.visibility} onChange={(event) => setDraft({ ...draft, visibility: event.target.value as Draft['visibility'] })}><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select></label><label>Schedule time<input type="datetime-local" required value={draft.scheduledLocal} onChange={(event) => setDraft({ ...draft, scheduledLocal: event.target.value })} /></label></div>
-        <label className="checkbox"><input type="checkbox" checked={draft.made_for_kids} onChange={(event) => setDraft({ ...draft, made_for_kids: event.target.checked })} /> This video is made for kids</label><p className="timezone-note"><Clock3 size={14} /> {timezone}. Schedule time is converted to UTC when saved.</p>
-        {error && <div className="alert error" role="alert">{error}</div>}<div className="composer-actions"><button type="button" className="secondary" onClick={() => setSelected(null)}>Close</button><button className="primary" disabled={busy}>{busy ? 'Saving…' : selected.publication ? 'Save changes' : 'Save schedule'}</button></div>
-      </form><div className="future-note"><CalendarClock size={16} /><span>This saves a schedule record only. It will not publish until YouTube is connected and the publisher worker is implemented.</span></div>
-    </section></div>}
   </div>;
 }
 

@@ -16,7 +16,7 @@ Local Snipcast UI and FFmpeg
   → publisher worker uploads each clip to the user's connected YouTube channel (next tasks)
 ```
 
-Each user will sign in with Supabase Auth. Clips will live in one private bucket under a user-specific path such as `<user_id>/<batch_id>/<clip_id>.mp4`; Storage policies will restrict access to that user's files. Supabase login identifies the Snipcast user. Connecting a YouTube channel is a separate Google OAuth permission and is required for uploading to that channel.
+Each user will sign in with Supabase Auth. Clips will live in one private bucket under a user-specific path such as `<user_id>/<batch_id>/<clip_id>.mp4`; Storage policies will restrict access to that user's files. Supabase login identifies the Snipcast user. Each user can connect multiple YouTube channels through separate Google OAuth grants and choose the destination channel for each scheduled clip.
 
 Vercel can host the Snipcast website and API. FFmpeg stays on the user's computer. A durable publisher worker will run scheduled uploads; the hosted website and Supabase database will store the schedule and job state. The worker must have reliable access to Supabase files and user-authorized YouTube credentials.
 
@@ -41,16 +41,19 @@ Choose a source video and output directory, set a new folder name, clip length, 
 
 - `web/src/main.tsx`: current local React interface
 - `hosted/src/main.tsx`: hosted clip library and schedule editor
+- `hosted/api/youtube/`: Vercel OAuth, channel management, and token-refresh API handlers
+- `hosted/server/youtube.mjs`: Supabase user verification and encrypted Google-token helpers
 - `app/main.py`: local FastAPI routes for login, browsing, batches, clips, and handoff download
 - `app/service.py`: batch validation and creation
 - `app/tasks.py`: local Celery jobs and FFmpeg processing
 - `app/media.py`: FFmpeg/ffprobe operations and local path checks
 - `app/db.py`: local SQLite job and clip state
 - `app/handoff.py`: portable handoff document
-- `app/google_oauth.py`, `app/google_drive.py`, `app/youtube.py`, `app/publisher.py`: isolated Google integration foundations; not connected to the UI or a hosted service yet
+- `app/google_oauth.py`, `app/google_drive.py`, `app/youtube.py`, `app/publisher.py`: local Google/publisher integration foundations, separate from the hosted YouTube OAuth flow
 - `docs/IMPLEMENTATION_TASKS.md`: prioritized build plan and first test checkpoint
 - `docs/SUPABASE_SETUP.md`: project configuration and two-user RLS checkpoint steps
 - `docs/HOSTED_SETUP.md`: hosted app setup and Task 3 schedule-isolation checkpoint
+- `supabase/migrations/202612110002_youtube_oauth_connections.sql`: private YouTube connections, OAuth state, and publication-channel ownership
 
 The older Drive-first proposal in `docs/system-design-drive-youtube.md` is superseded by the Supabase plan above and the implementation checklist.
 
