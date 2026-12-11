@@ -22,9 +22,9 @@ The local app produces clips and uploads staged MP4s directly from the browser t
 
 ## Target publishing flow
 
-The hosted control plane and publication table use the same Supabase Auth identities as the local clipper. RLS scopes batches, clips, schedules, and private files to the signed-in user. The next stages connect each user's YouTube channel through Google OAuth and add a separate durable worker that streams staged clips from Supabase Storage to YouTube. YouTube's `publishAt` field will handle future release times for private videos.
+The hosted control plane and publication table use the same Supabase Auth identities as the local clipper. RLS scopes batches, clips, schedules, and private files to the signed-in user. Each Snipcast user can connect multiple YouTube channels through Google OAuth and choose a target channel for each publication. A separate durable worker streams staged clips from Supabase Storage to the selected channel. YouTube's `publishAt` field will handle future release times for private videos.
 
-Supabase object paths, clip IDs, and checksums identify staged files; paths and filenames alone are not sufficient publication state. SQLite remains the local clipper's job database. Supabase Postgres holds hosted schedules and publication state. Refresh tokens must be encrypted and remain server-side; the hosted browser uses only a publishable key.
+Supabase object paths, clip IDs, and checksums identify staged files; paths and filenames alone are not sufficient publication state. SQLite remains the local clipper's job database. Supabase Postgres holds hosted schedules, channel-to-user ownership, and publication state. Each publication must reference an owner-matched YouTube connection. Refresh tokens must be encrypted and remain server-side; the hosted browser uses only a publishable key.
 
 ## Failure handling
 
