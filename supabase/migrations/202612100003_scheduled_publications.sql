@@ -72,6 +72,9 @@ create policy "users edit or cancel queued publications"
     and (status = 'cancelled' or scheduled_at > now())
   );
 
+comment on policy "users edit or cancel queued publications" on public.publications is
+  'Client edits/cancellation are restricted to queued rows. A publisher must atomically claim rows using status=queued plus its due-window predicate and consume the returned row; row locking serializes that claim against user edits/cancellation. Cancelled rows cannot be re-queued by authenticated users.';
+
 create or replace function public.touch_publication_updated_at()
 returns trigger
 language plpgsql

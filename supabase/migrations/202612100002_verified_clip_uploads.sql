@@ -1,7 +1,9 @@
 -- Let authenticated users create clip rows, but only the database may mark
 -- them staged after checking the corresponding private Storage object.
 
-revoke insert, update on public.clips from authenticated;
+revoke insert, update, delete on public.clips from public, anon, authenticated;
+revoke update (status, size_bytes, sha256, updated_at)
+  on public.clips from public, anon, authenticated;
 grant insert (owner_id, batch_id, local_clip_id, part, object_path, duration_seconds)
   on public.clips to authenticated;
 

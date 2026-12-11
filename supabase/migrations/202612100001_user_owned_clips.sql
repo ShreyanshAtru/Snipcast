@@ -1,4 +1,4 @@
-̆̆-- Snipcast user-owned batch metadata and private clip storage.
+-- Snipcast user-owned batch metadata and private clip storage.
 
 create table public.batches (
   id uuid primary key default gen_random_uuid(),

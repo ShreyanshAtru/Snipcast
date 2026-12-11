@@ -97,7 +97,19 @@ try {
   if (cancelError) throw cancelError;
   assert.equal(cancelled.status, 'cancelled');
 
-  console.log('PASS: schedule create/edit/cancel works; users cannot see or schedule another user’s clip.');
+  const { data: requeued, error: requeueError } = await userA.from('publications')
+    .update({ status: 'queued' }).eq('id', publication.id).select('id');
+  if (requeueError) throw requeueError;
+  assert.equal(requeued.length, 0, 'a cancelled schedule must not be re-queued by the user');
+  const { data: remainsCancelled, error: statusError } = await userA.from('publications')
+    .select('status').eq('id', publication.id).single();
+  if (statusError) throw statusError;
+  assert.equal(remainsCancelled.status, 'cancelled');
+
+  const { error: directClipDeleteError } = await userA.from('clips').delete().eq('id', clipId);
+  assert.ok(directClipDeleteError, 'clients must not delete clip metadata outside parent-batch cleanup');
+
+  console.log('PASS: schedules are isolated, cancellation is final for clients, and clip rows reject direct deletion.');
 } finally {
   if (objectPath) await userA.storage.from('clips').remove([objectPath]);
   if (batchId) await userA.from('batches').delete().eq('id', batchId);

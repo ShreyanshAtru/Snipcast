@@ -1,5 +1,7 @@
 import hashlib, hmac, json, os, secrets, shutil, sqlite3, time
 from pathlib import Path
+import re
+from uuid import UUID
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -86,26 +88,35 @@ def login(body: Login):
     if not SECRET:
         raise HTTPException(503, "Run setup first")
     if settings.SUPABASE_ENABLED:
-        if not body.access_token or len(body.access_token) > 8192:
+        if (
+            not body.access_token
+            or len(body.access_token) > 8192
+            or not re.fullmatch(r'[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', body.access_token)
+        ):
             raise HTTPException(401, "Sign in to Supabase first")
         try:
+            auth_url = settings.validated_supabase_base_url() + "/auth/v1/user"
             result = httpx.get(
-                settings.SUPABASE_URL + "/auth/v1/user",
+                auth_url,
                 headers={
                     "apikey": settings.SUPABASE_PUBLISHABLE_KEY,
                     "Authorization": "Bearer " + body.access_token,
                 },
                 timeout=httpx.Timeout(8, connect=3),
+                follow_redirects=False,
             )
+        except ValueError as exc:
+            raise HTTPException(503, str(exc)) from exc
         except httpx.HTTPError as exc:
             raise HTTPException(503, "Could not verify the Supabase session") from exc
         if not result.is_success:
             raise HTTPException(401, "Supabase session is invalid or expired")
         try:
-            user_id = str(result.json().get("id", "")).strip()
-        except (ValueError, AttributeError):
+            identity = result.json()
+            user_id = str(UUID(str(identity.get("id", "")))) if isinstance(identity, dict) else ""
+        except (ValueError, AttributeError, TypeError):
             user_id = ""
-        if not user_id or len(user_id) > 64 or "." in user_id:
+        if not user_id:
             raise HTTPException(401, "Supabase returned an invalid user identity")
         max_age = 3600
     else:
@@ -141,9 +152,15 @@ def session(request: Request):
 
 @app.get("/api/config")
 def public_config():
+    supabase_url = ""
+    if settings.SUPABASE_ENABLED:
+        try:
+            supabase_url = settings.validated_supabase_base_url()
+        except ValueError as exc:
+            raise HTTPException(503, str(exc)) from exc
     return {
         "auth_provider": "supabase" if settings.SUPABASE_ENABLED else "local",
-        "supabase_url": settings.SUPABASE_URL if settings.SUPABASE_ENABLED else "",
+        "supabase_url": supabase_url,
         "supabase_publishable_key": (
             settings.SUPABASE_PUBLISHABLE_KEY if settings.SUPABASE_ENABLED else ""
         ),

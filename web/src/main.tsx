@@ -73,8 +73,12 @@ function App(){
     setClipUpload(clip.id,'preparing',0);
     const objectName=`${clip.id}.mp4`,objectPath=`${userData.user.id}/${batch.id}/${objectName}`;
     const response=await fetch(`/api/clips/${encodeURIComponent(clip.id)}`,{cache:'no-store'});
-    if(!response.ok){let reason=`Could not read local clip ${clip.part}.`;try{const body=await response.json();reason=body.detail||reason}catch{}throw Error(reason)}
+    if(response.status!==200){let reason=`Could not read local clip ${clip.part} (HTTP ${response.status}).`;try{const body=await response.json();reason=body.detail||reason}catch{}throw Error(reason)}
+    const contentLength=response.headers.get('content-length');
+    const expectedBytes=contentLength!==null&&/^\d+$/.test(contentLength)?Number(contentLength):null;
+    if(contentLength!==null&&expectedBytes===null)throw Error(`Clip ${clip.part} returned an invalid content length.`);
     const blob=await response.blob();if(!blob.size)throw Error(`Clip ${clip.part} is empty.`);
+    if(expectedBytes!==null&&blob.size!==expectedBytes)throw Error(`Clip ${clip.part} download was truncated (${blob.size} of ${expectedBytes} bytes). Retry the upload.`);
     const digest=await sha256(blob);if(!clip.checksum||digest!==clip.checksum)throw Error(`Clip ${clip.part} changed after clipping. Recreate the batch before uploading.`);
     if(cancelUpload.current){setClipUpload(clip.id,'paused',0);break}
     const {data:existing,error:existingError}=await supabase.from('clips').select('id,batch_id,object_path,status,size_bytes,sha256').eq('owner_id',userData.user.id).eq('local_clip_id',clip.id).maybeSingle();

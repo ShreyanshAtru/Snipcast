@@ -97,22 +97,80 @@ def test_supabase_authenticated_users_only_see_their_own_jobs(source, monkeypatc
     monkeypatch.setattr('app.main.settings.SUPABASE_URL', 'https://example.supabase.co')
     monkeypatch.setattr('app.main.settings.SUPABASE_PUBLISHABLE_KEY', 'publishable-test-key')
 
-    def verify_token(url, headers, timeout):
+    def verify_token(url, headers, timeout, follow_redirects):
         token = headers['Authorization'].removeprefix('Bearer ')
-        user_id = {'user-a-token': 'user-a', 'user-b-token': 'user-b'}[token]
+        assert url == 'https://example.supabase.co/auth/v1/user'
+        assert headers['apikey'] == 'publishable-test-key'
+        assert follow_redirects is False
+        user_id = {
+            'aaa.bbb.ccc': 'b1330c75-05fa-44ed-a976-33929f970001',
+            'ddd.eee.fff': 'b1330c75-05fa-44ed-a976-33929f970002',
+        }[token]
         return SimpleNamespace(is_success=True, json=lambda: {'id': user_id})
 
     monkeypatch.setattr('app.main.httpx.get', verify_token)
-    job_a = service.create(spec(source, 'user-a-batch'), 'user-a')
-    job_b = service.create(spec(source, 'user-b-batch'), 'user-b')
+    user_a_id = 'b1330c75-05fa-44ed-a976-33929f970001'
+    user_b_id = 'b1330c75-05fa-44ed-a976-33929f970002'
+    job_a = service.create(spec(source, 'user-a-batch'), user_a_id)
+    job_b = service.create(spec(source, 'user-b-batch'), user_b_id)
 
     with TestClient(app) as user_a, TestClient(app) as user_b:
-        assert user_a.post('/api/login', json={'access_token': 'user-a-token'}).status_code == 200
-        assert user_b.post('/api/login', json={'access_token': 'user-b-token'}).status_code == 200
+        assert user_a.post('/api/login', json={'access_token': 'aaa.bbb.ccc'}).status_code == 200
+        assert user_b.post('/api/login', json={'access_token': 'ddd.eee.fff'}).status_code == 200
         assert [row['id'] for row in user_a.get('/api/jobs').json()] == [job_a]
         assert [row['id'] for row in user_b.get('/api/jobs').json()] == [job_b]
         assert user_b.get(f'/api/jobs/{job_a}').status_code == 400
         assert user_a.get(f'/api/jobs/{job_b}').status_code == 400
+
+
+def test_supabase_login_rejects_invalid_token_before_network_request(monkeypatch):
+    monkeypatch.setattr('app.main.settings.SUPABASE_ENABLED', True)
+    monkeypatch.setattr('app.main.settings.SUPABASE_URL', 'https://example.supabase.co')
+    monkeypatch.setattr('app.main.httpx.get', lambda *args, **kwargs: pytest.fail('must not send malformed token'))
+    with TestClient(app) as client:
+        response = client.post('/api/login', json={'access_token': 'not-a-jwt\r\nX-Evil: yes'})
+    assert response.status_code == 401
+
+
+def test_supabase_login_rejects_untrusted_project_url(monkeypatch):
+    monkeypatch.setattr('app.main.settings.SUPABASE_ENABLED', True)
+    monkeypatch.setattr('app.main.settings.SUPABASE_URL', 'https://attacker.example')
+    monkeypatch.setattr('app.main.httpx.get', lambda *args, **kwargs: pytest.fail('must not call untrusted URL'))
+    with TestClient(app) as client:
+        response = client.post('/api/login', json={'access_token': 'aaa.bbb.ccc'})
+    assert response.status_code == 503
+
+
+def test_supabase_login_rejects_invalid_identity_response(monkeypatch):
+    monkeypatch.setattr('app.main.settings.SUPABASE_ENABLED', True)
+    monkeypatch.setattr('app.main.settings.SUPABASE_URL', 'https://example.supabase.co')
+    monkeypatch.setattr('app.main.httpx.get', lambda *args, **kwargs: SimpleNamespace(
+        is_success=True, json=lambda: {'id': 'not-a-uuid'}
+    ))
+    with TestClient(app) as client:
+        response = client.post('/api/login', json={'access_token': 'aaa.bbb.ccc'})
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize('url', [
+    'http://example.supabase.co',
+    'https://attacker.example',
+    'https://example.supabase.co/auth',
+    'https://user@example.supabase.co',
+    'https://example.supabase.co?next=attacker.example',
+])
+def test_supabase_url_validation_rejects_unsafe_urls(url):
+    from app.settings import validated_supabase_base_url
+
+    with pytest.raises(ValueError):
+        validated_supabase_base_url(url)
+
+
+def test_supabase_url_validation_accepts_cloud_and_local_projects():
+    from app.settings import validated_supabase_base_url
+
+    assert validated_supabase_base_url('https://example.supabase.co/') == 'https://example.supabase.co'
+    assert validated_supabase_base_url('http://127.0.0.1:54321') == 'http://127.0.0.1:54321'
 
 
 def test_paused_batch_does_not_process(source):
