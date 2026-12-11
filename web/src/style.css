@@ -22,3 +22,6 @@
 .event-msg{color:#2a3d32;word-break:break-word}
 
 
+.text-button{color:#477a31;text-decoration:underline;font-size:11px;padding:14px 0 0}
+.toast{position:fixed;z-index:20;top:92px;right:24px;width:min(500px,calc(100vw - 32px));box-shadow:0 10px 32px #142d2626}
+.cloud-upload{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;background:#f3f7ee;border:1px solid #dce8d3;border-radius:8px;padding:16px;margin:18px 0}.cloud-upload strong{font-size:12px}.cloud-upload small{display:block;color:#74836f;font-size:10px;margin-top:5px}.upload-progress{grid-column:1/-1;max-width:none;margin:0}.clip.staged{background:#edf6e7;border-color:#c9ddbd;color:#426b27}

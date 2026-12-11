@@ -26,6 +26,9 @@ fi
 
 $VENV_PY -c 'import socket; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("127.0.0.1",8787)); s.close()'
 mkdir -p data
+: >data/api.log
+: >data/worker.log
+: >data/dispatcher.log
 
 # Initialize SQLite database before concurrent service imports
 $VENV_PY -c 'from app import db'
@@ -46,10 +49,13 @@ pids+=("$!")
 $VENV_CELERY -A app.tasks beat --loglevel=INFO --schedule=data/celerybeat >data/dispatcher.log 2>&1 &
 pids+=("$!")
 
-$VENV_UVICORN app.main:app --host 127.0.0.1 --port 8787 &
+$VENV_UVICORN app.main:app --host 127.0.0.1 --port 8787 >data/api.log 2>&1 &
 pids+=("$!")
 
-echo 'Open http://127.0.0.1:8787 — Ctrl+C stops the app and worker. Redis stays running.'
+tail -F -n 0 data/api.log data/worker.log data/dispatcher.log &
+pids+=("$!")
+
+echo 'Open http://127.0.0.1:8787 — API, worker, and dispatcher logs stream below. Ctrl+C stops the app and worker; Redis stays running.'
 while true; do
   for pid in "${pids[@]}"; do
     kill -0 "$pid" 2>/dev/null || {

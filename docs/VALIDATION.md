@@ -1,36 +1,26 @@
 # Validation and acceptance
 
-## Completed in the build workspace
+## Current checkpoint
 
-- 11 backend tests passed using Python 3.12 and real FFmpeg/ffprobe.
-- Generated a 2.3-second test video; verified three clips, correct 1080×1920 dimensions, approximate segment durations, preserved audio and date subfolders.
-- Verified fit/padding mode with a silent video and safe cleanup of interrupted encoding.
-- Verified demo scheduling to two channels, reserved-slot collision avoidance, reconciliation and duplicate batch handling.
-- Simulated an uncertain Postiz creation failure; verified that resume never repeats the creation call.
-- Verified authentication, blocked outside-root paths, cross-origin rejection, source mutation detection, pause, cancellation and foreign output-folder preservation.
-- Verified that changed schedules require a fresh preview before submission.
-- TypeScript compilation and Vite production build passed.
-- Shell setup/start scripts passed Bash syntax checks.
-- Production UI was served over HTTP; login cookies and authenticated channel requests passed a live local server smoke test.
-
-One test-library deprecation warning is emitted by Starlette's httpx TestClient adapter; tests pass. No real account credentials are in this package.
+- The local app creates FFmpeg clips and a versioned `handoff.json` manifest.
+- Focused backend coverage checks clip completion, handoff contents, authentication, path containment, pause/resume, changed source detection, and preservation of unrelated output files.
+- Google OAuth, Drive, and YouTube adapters have unit coverage with mocked API responses. No real Google account or live upload has been used.
+- No YouTube publication or Drive staging is wired into the local UI yet.
 
 ## Not validated here
 
-- Docker Desktop and the complete upstream Postiz stack could not be launched in this environment.
-- Actual Celery-to-Redis process delivery needs the local acceptance check below. Tests execute the task body directly, including real encoding and persistent state.
-- No live upload or social publication was performed.
-- Browser automation could not start because the Chromium download failed; UI compilation is verified, but visual/browser interaction testing remains local.
-- macOS execution and Apple Silicon image compatibility require testing on your machine.
+- End-to-end Celery-to-Redis delivery and macOS execution should be checked locally.
+- Browser visual testing and real Google OAuth consent have not been performed.
+- Google API quota, OAuth verification, and resumable upload behavior require a test account and a small private video.
 
-## Mac acceptance check
+## Local acceptance check
 
-1. Run setup/start. Confirm Redis shows available and `data/worker.log` shows the worker ready.
-2. In demo mode, run a small video with 1-second clips and two demo channels. Confirm progress reaches completed, MP4s play, and each clip has two scheduled destinations.
-3. Run a longer clipping batch; pause, wait until paused, restart the app, then resume. Confirm completed clips are reused.
-4. Set up Postiz, connect one YouTube test account and set Clipdesk to live mode.
-5. Schedule one private clip at least an hour ahead. Confirm the media and post exist in Postiz, then confirm actual publication and use Refresh Postiz status.
-6. Test a second channel and check timezone/date interpretation before submitting a long batch.
-7. Keep the Mac/Postiz awake through publication. Do not treat “scheduled” as “published”.
+1. Run `bash scripts/setup.sh` and `bash scripts/start.sh`. Confirm the API, worker, and dispatcher start.
+2. Select a short test video under `MEDIA_ROOT`, choose a new output folder, and create a clipping batch.
+3. Confirm the batch completes, each MP4 plays, and `handoff.json` lists relative clip paths, file sizes, and checksums.
+4. Pause and resume a longer clipping batch; confirm already completed clips are reused.
+5. Confirm an unrelated file in the output folder is preserved.
 
-Only after these checks should the team increase batch size or prepare a hosted multi-user version.
+## Publishing acceptance, when integrated
+
+Use a dedicated Google test account and private visibility. Verify OAuth consent and revocation, Drive staging, one resumable YouTube upload, timeout recovery, duplicate queue delivery, quota errors, token refresh, and future publication time handling before enabling public uploads.

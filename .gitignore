@@ -1,12 +1,16 @@
 .env
+.env.*
+!.env.example
 .venv/
 __pycache__/
 .pytest_cache/
 *.pyc
 data/
-web/node_modules/
+node_modules/
 web/dist/
 web/*.tsbuildinfo
+hosted/dist/
+hosted/*.tsbuildinfo
 infra/postiz/upstream/
 *.log
 .DS_Store
