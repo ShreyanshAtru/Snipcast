@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { adminClient, encryptSecret, googleGet, googleTokenRequest, json, pendingCookie, requireGoogleConfig, sha256, withErrors, ApiError } from '../../server/youtube.mjs';
+import { adminClient, encryptSecret, googleGet, googleTokenRequest, json, logServerError, pendingCookie, requireGoogleConfig, sha256, ApiError } from '../../server/youtube.mjs';
 
 function redirect(path: string, cookie?: string) {
   const { appUrl } = requireGoogleConfig();
@@ -63,10 +63,13 @@ export default { async fetch(request: Request) {
       channels,
       expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     });
-    if (pendingError) throw new ApiError(503, 'Could not finish saving the YouTube connection.');
+    if (pendingError) {
+      logServerError('supabase.youtube_oauth.pending.save_failed', { ownerId: stateRow.owner_id }, pendingError);
+      throw new ApiError(503, 'Could not finish saving the YouTube connection.');
+    }
     return redirect('/?youtube=choose', pendingCookie(pendingId, 600));
   } catch (error: any) {
-    console.error('YouTube OAuth callback failed:', error?.message || 'unknown error');
+    logServerError('youtube.oauth.callback.failed', { route: '/api/youtube/callback', method: request.method }, error);
     try { return redirect('/?youtube_error=callback_failed', pendingCookie()); }
     catch { return json({ error: 'YouTube authorization could not be completed.' }, 500); }
   }

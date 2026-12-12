@@ -1,7 +1,7 @@
 import { inngest } from '../server/inngest.mjs';
 import { cancelScheduledYoutubeVideo } from '../server/publication-worker.mjs';
 import { validatePublicationInput } from '../server/publications.mjs';
-import { adminClient, ApiError, authenticatedUser, json, methodNotAllowed, requireSameOrigin, withErrors } from '../server/youtube.mjs';
+import { adminClient, ApiError, authenticatedUser, json, logServerError, methodNotAllowed, requireSameOrigin, withErrors } from '../server/youtube.mjs';
 
 async function parseBody(request: Request) {
   const input = await request.json().catch(() => { throw new ApiError(400, 'Request body must be valid JSON.'); });
@@ -16,12 +16,14 @@ async function enqueue(publicationId: string, scheduleRevision: number) {
       name: 'snipcast/publication.queued',
       data: { publicationId, scheduleRevision },
     });
-  } catch {
-    await adminClient().from('publications').update({
+  } catch (error) {
+    logServerError('inngest.enqueue.failed', { publicationId, scheduleRevision }, error);
+    const { error: statusError } = await adminClient().from('publications').update({
       status: 'failed',
       last_error: 'The publishing service could not accept this schedule. Try scheduling it again.',
       updated_at: new Date().toISOString(),
     }).eq('id', publicationId).eq('schedule_revision', scheduleRevision).eq('status', 'queued');
+    if (statusError) logServerError('supabase.publication.enqueue_failure_status.save_failed', { publicationId, scheduleRevision }, statusError);
     throw new ApiError(503, 'The publishing service is temporarily unavailable. Try again in a moment.');
   }
 }
@@ -38,7 +40,10 @@ export default { async fetch(request: Request) {
       if (typeof input.id !== 'string') throw new ApiError(400, 'A scheduled publication ID is required.');
       const { data: current, error: lookupError } = await db.from('publications')
         .select('id,status').eq('id', input.id).eq('owner_id', user.id).maybeSingle();
-      if (lookupError) throw new ApiError(503, 'Could not load this schedule.');
+      if (lookupError) {
+        logServerError('supabase.publication.cancel_lookup.failed', { publicationId: input.id, ownerId: user.id }, lookupError);
+        throw new ApiError(503, 'Could not load this schedule.');
+      }
       if (!current) throw new ApiError(404, 'Scheduled publication not found.');
       if (current.status === 'scheduled') {
         try { await cancelScheduledYoutubeVideo(input.id, user.id); }
@@ -49,7 +54,10 @@ export default { async fetch(request: Request) {
       const { data, error } = await db.from('publications').update({
         status: 'cancelled', last_error: null, updated_at: new Date().toISOString(),
       }).eq('id', input.id).eq('owner_id', user.id).eq('status', current.status).select('id').maybeSingle();
-      if (error) throw new ApiError(503, 'YouTube was updated, but Snipcast could not save the cancellation.');
+      if (error) {
+        logServerError('supabase.publication.cancel_status.save_failed', { publicationId: input.id, ownerId: user.id }, error);
+        throw new ApiError(503, 'YouTube was updated, but Snipcast could not save the cancellation.');
+      }
       if (!data) throw new ApiError(409, 'This schedule changed while it was being cancelled. Refresh and check YouTube Studio.');
       return json({ cancelled: true });
     }
@@ -62,7 +70,11 @@ export default { async fetch(request: Request) {
       db.from('clips').select('id').eq('id', values.clip_id).eq('owner_id', user.id).eq('status', 'staged').maybeSingle(),
       db.from('youtube_connections').select('id,scopes').eq('id', values.youtube_connection_id).eq('owner_id', user.id).eq('status', 'connected').maybeSingle(),
     ]);
-    if (clipError || connectionError) throw new ApiError(503, 'Could not verify the selected clip and YouTube channel.');
+    if (clipError || connectionError) {
+      if (clipError) logServerError('supabase.publication.clip_validation.failed', { clipId: values.clip_id, ownerId: user.id }, clipError);
+      if (connectionError) logServerError('supabase.publication.connection_validation.failed', { youtubeConnectionId: values.youtube_connection_id, ownerId: user.id }, connectionError);
+      throw new ApiError(503, 'Could not verify the selected clip and YouTube channel.');
+    }
     if (!clip) throw new ApiError(404, 'That staged clip was not found in your library.');
     if (!connection) throw new ApiError(400, 'Reconnect and select an active YouTube channel.');
     if (!connection.scopes?.includes('https://www.googleapis.com/auth/youtube.force-ssl')) {
@@ -73,6 +85,7 @@ export default { async fetch(request: Request) {
       const { data, error } = await db.from('publications').insert({ ...values, owner_id: user.id })
         .select('id,schedule_revision').single();
       if (error) {
+        logServerError('supabase.publication.create.failed', { clipId: values.clip_id, youtubeConnectionId: values.youtube_connection_id, ownerId: user.id }, error);
         if (error.code === '23505') throw new ApiError(409, 'This clip already has an active schedule.');
         throw new ApiError(503, 'Could not save the schedule.');
       }
@@ -83,7 +96,10 @@ export default { async fetch(request: Request) {
     if (typeof input.id !== 'string') throw new ApiError(400, 'A scheduled publication ID is required.');
     const { data: current, error: currentError } = await db.from('publications').select('id,status,schedule_revision')
       .eq('id', input.id).eq('owner_id', user.id).in('status', ['queued', 'failed']).maybeSingle();
-    if (currentError) throw new ApiError(503, 'Could not load the queued schedule.');
+    if (currentError) {
+      logServerError('supabase.publication.update_lookup.failed', { publicationId: input.id, ownerId: user.id }, currentError);
+      throw new ApiError(503, 'Could not load the queued schedule.');
+    }
     if (!current) throw new ApiError(409, 'This schedule is no longer waiting in the queue. Refresh and try again.');
     const nextRevision = current.schedule_revision + 1;
     const { data, error } = await db.from('publications').update({
@@ -94,9 +110,12 @@ export default { async fetch(request: Request) {
       updated_at: new Date().toISOString(),
     }).eq('id', current.id).eq('owner_id', user.id).eq('status', current.status)
       .eq('schedule_revision', current.schedule_revision).select('id').maybeSingle();
-    if (error) throw new ApiError(503, 'Could not update the schedule.');
+    if (error) {
+      logServerError('supabase.publication.update.failed', { publicationId: current.id, scheduleRevision: nextRevision, ownerId: user.id }, error);
+      throw new ApiError(503, 'Could not update the schedule.');
+    }
     if (!data) throw new ApiError(409, 'This schedule changed while you were editing it. Refresh and try again.');
     await enqueue(current.id, nextRevision);
     return json({ scheduled: true, id: current.id, updated: true });
-  });
+  }, request);
 } };

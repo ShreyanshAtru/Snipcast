@@ -26,9 +26,71 @@ export function config() {
   return result;
 }
 
+function redactLogText(value) {
+  let text = String(value ?? '');
+  const vars = env();
+  for (const secret of [vars.SUPABASE_SERVICE_ROLE_KEY, vars.GOOGLE_CLIENT_SECRET, vars.YOUTUBE_TOKEN_ENCRYPTION_KEY]) {
+    if (typeof secret === 'string' && secret.length >= 8) text = text.split(secret).join('[REDACTED]');
+  }
+  return text
+    .replace(/(authorization\s*[:=]\s*bearer\s+)\S+/gi, '$1[REDACTED]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/((?:access_token|refresh_token|client_secret|token|upload_id|code|state|signature|sig|key)=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/("(?:access_token|refresh_token|client_secret|authorization|signing_key|event_key|signed_url|signedurl|session_url|sessionurl|upload_id|token|api_key|service_role_key|signature)"\s*:\s*")[^"]*(")/gi, '$1[REDACTED]$2')
+    .replace(/https:\/\/[^\s"']*\/storage\/v1\/object\/sign\/[^\s"']*/gi, '[REDACTED_SIGNED_STORAGE_URL]')
+    .replace(/https:\/\/[^\s"']*googleapis\.com\/upload\/youtube\/[^\s"']*/gi, '[REDACTED_YOUTUBE_UPLOAD_URL]');
+}
+
+function safeLogValue(value, depth = 0) {
+  if (depth > 4) return '[truncated]';
+  if (value instanceof Error) {
+    const record = { name: value.name, message: redactLogText(value.message), stack: redactLogText(value.stack || '') };
+    if (Number.isFinite(value.status)) record.status = value.status;
+    if (value.code) record.code = redactLogText(value.code);
+    if (value.cause) record.cause = safeLogValue(value.cause, depth + 1);
+    return record;
+  }
+  if (typeof value === 'string') return redactLogText(value);
+  if (Array.isArray(value)) return value.slice(0, 20).map(item => safeLogValue(item, depth + 1));
+  if (value && typeof value === 'object') {
+    const output = {};
+    for (const [key, item] of Object.entries(value).slice(0, 40)) {
+      if (/authorization|access.?token|refresh.?token|client.?secret|encryption.?key|signing.?key|event.?key|signed.?url|session.?url/i.test(key)) {
+        output[key] = '[REDACTED]';
+      } else {
+        output[key] = safeLogValue(item, depth + 1);
+      }
+    }
+    return output;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean' || value == null) return value;
+  return redactLogText(value);
+}
+
+export function logServerEvent(event, context = {}, details = {}) {
+  console.info('[Snipcast]', JSON.stringify(safeLogValue({
+    level: 'info', event, timestamp: new Date().toISOString(), ...context, ...details,
+  })));
+}
+
+export function logServerError(event, context = {}, error, details = {}) {
+  console.error('[Snipcast]', JSON.stringify(safeLogValue({
+    level: 'error', event, timestamp: new Date().toISOString(), ...context,
+    error: error instanceof Error
+      ? safeLogValue(error)
+      : error == null ? undefined : safeLogValue(error),
+    ...details,
+  })));
+}
+
 export function adminClient() {
   const { supabaseUrl, serviceKey } = config();
-  if (!supabaseUrl || !serviceKey) throw new ApiError(503, 'YouTube integration is not configured on the server.');
+  if (!supabaseUrl || !serviceKey) {
+    logServerError('supabase.admin_client.configuration_missing', {}, new Error('Required Supabase URL or service-role key is not configured'), {
+      supabaseUrlPresent: Boolean(supabaseUrl), serviceRoleKeyPresent: Boolean(serviceKey),
+    });
+    throw new ApiError(503, 'YouTube integration is not configured on the server.');
+  }
   return createClient(supabaseUrl, serviceKey, { auth: { autoRefreshToken: false, persistSession: false } });
 }
 
@@ -40,7 +102,12 @@ export async function authenticatedUser(request) {
   if (!supabaseUrl || !supabaseKey) throw new ApiError(503, 'Supabase server authentication is not configured.');
   const client = createClient(supabaseUrl, supabaseKey, { auth: { autoRefreshToken: false, persistSession: false } });
   const { data, error } = await client.auth.getUser(match[1]);
-  if (error || !data.user) throw new ApiError(401, 'Your session is invalid or expired. Sign in again.');
+  if (error || !data.user) {
+    logServerError('supabase.auth.user_validation.failed', {}, error || new Error('Supabase returned no user for the supplied session'), {
+      httpStatus: error?.status || null,
+    });
+    throw new ApiError(401, 'Your session is invalid or expired. Sign in again.');
+  }
   return data.user;
 }
 
@@ -86,11 +153,16 @@ export function requireSameOrigin(request) {
   throw new ApiError(403, 'Request origin is not allowed.');
 }
 
-export async function withErrors(handler) {
+export async function withErrors(handler, request) {
   try { return await handler(); }
   catch (error) {
     const status = error instanceof ApiError ? error.status : 500;
-    if (status >= 500) console.error('YouTube API request failed:', error?.message || 'unknown error');
+    logServerError('api.request.failed', {
+      route: request ? new URL(request.url).pathname : 'unknown',
+      method: request?.method || 'unknown',
+      vercelRequestId: request?.headers?.get('x-vercel-id') || undefined,
+      httpStatus: status,
+    }, error);
     return json({ error: status >= 500 ? 'YouTube integration request failed.' : error.message }, status);
   }
 }
