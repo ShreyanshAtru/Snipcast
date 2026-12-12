@@ -71,8 +71,25 @@ export default { async fetch(request: Request) {
       db.from('youtube_connections').select('id,scopes').eq('id', values.youtube_connection_id).eq('owner_id', user.id).eq('status', 'connected').maybeSingle(),
     ]);
     if (clipError || connectionError) {
-      if (clipError) logServerError('supabase.publication.clip_validation.failed', { clipId: values.clip_id, ownerId: user.id }, clipError);
-      if (connectionError) logServerError('supabase.publication.connection_validation.failed', { youtubeConnectionId: values.youtube_connection_id, ownerId: user.id }, connectionError);
+      logServerError('supabase.publication.selection_validation.failed', {
+        clipId: values.clip_id,
+        youtubeConnectionId: values.youtube_connection_id,
+        userId: user.id,
+        timestamp: new Date().toISOString(),
+      }, null, {
+        clipError: clipError ? {
+          message: clipError.message || null,
+          code: clipError.code || null,
+          details: clipError.details || null,
+          hint: clipError.hint || null,
+        } : null,
+        connectionError: connectionError ? {
+          message: connectionError.message || null,
+          code: connectionError.code || null,
+          details: connectionError.details || null,
+          hint: connectionError.hint || null,
+        } : null,
+      });
       throw new ApiError(503, 'Could not verify the selected clip and YouTube channel.');
     }
     if (!clip) throw new ApiError(404, 'That staged clip was not found in your library.');
