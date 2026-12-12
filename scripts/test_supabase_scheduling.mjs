@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 
 const required = [
-  'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY',
+  'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_SERVICE_ROLE_KEY',
   'SUPABASE_TEST_USER_A_EMAIL', 'SUPABASE_TEST_USER_A_PASSWORD',
   'SUPABASE_TEST_USER_B_EMAIL', 'SUPABASE_TEST_USER_B_PASSWORD',
 ];
@@ -15,6 +15,9 @@ const makeClient = () => createClient(process.env.SUPABASE_URL, process.env.SUPA
 });
 const userA = makeClient();
 const userB = makeClient();
+const service = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
+  auth: { persistSession: false, autoRefreshToken: false },
+});
 const suffix = randomUUID();
 const localBatchId = `schedule-test-${suffix}`;
 const localClipId = `schedule-test-${suffix}`;
@@ -23,6 +26,7 @@ let userAId;
 let batchId;
 let clipId;
 let objectPath;
+let publicationId;
 
 async function signIn(client, emailName, passwordName) {
   const { data, error } = await client.auth.signInWithPassword({
@@ -59,7 +63,7 @@ try {
   if (finalizeError) throw finalizeError;
 
   const scheduledAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-  const { data: publication, error: scheduleError } = await userA.from('publications').insert({
+  const { data: publication, error: scheduleError } = await service.from('publications').insert({
     owner_id: userAId, clip_id: clipId, scheduled_at: scheduledAt,
     timezone: 'Asia/Kolkata', title: 'Isolation test clip', description: '',
     tags: ['Shorts'], visibility: 'private', made_for_kids: false,
@@ -67,6 +71,7 @@ try {
   if (scheduleError) throw scheduleError;
   assert.equal(publication.status, 'queued');
   assert.equal(publication.timezone, 'Asia/Kolkata');
+  publicationId = publication.id;
 
   const { data: userAJob, error: ownReadError } = await userA.from('publications')
     .select('id').eq('id', publication.id);
@@ -78,29 +83,29 @@ try {
   if (foreignReadError) throw foreignReadError;
   assert.equal(userBJob.length, 0, 'User B must not read User A schedule');
 
-  const { error: foreignClipError } = await userB.from('publications').insert({
-    owner_id: userBId, clip_id: clipId, scheduled_at: scheduledAt,
-    timezone: 'UTC', title: 'Foreign clip attempt',
+  const { error: clientInsertError } = await userA.from('publications').insert({
+    owner_id: userAId, clip_id: clipId, scheduled_at: scheduledAt,
+    timezone: 'UTC', title: 'Browser writes should be rejected',
   });
-  assert.ok(foreignClipError, 'User B must not schedule User A clip');
+  assert.ok(clientInsertError, 'Authenticated clients must create schedules through the hosted API');
 
   const editedTime = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
-  const { data: edited, error: editError } = await userA.from('publications')
+  const { data: edited, error: editError } = await service.from('publications')
     .update({ title: 'Edited schedule', scheduled_at: editedTime }).eq('id', publication.id)
     .select('title,status').single();
   if (editError) throw editError;
   assert.equal(edited.title, 'Edited schedule');
   assert.equal(edited.status, 'queued');
 
-  const { data: cancelled, error: cancelError } = await userA.from('publications')
+  const { data: cancelled, error: cancelError } = await service.from('publications')
     .update({ status: 'cancelled' }).eq('id', publication.id).select('status').single();
   if (cancelError) throw cancelError;
   assert.equal(cancelled.status, 'cancelled');
 
   const { data: requeued, error: requeueError } = await userA.from('publications')
     .update({ status: 'queued' }).eq('id', publication.id).select('id');
-  if (requeueError) throw requeueError;
-  assert.equal(requeued.length, 0, 'a cancelled schedule must not be re-queued by the user');
+  assert.ok(requeueError, 'authenticated users must not update publication status directly');
+  assert.equal(requeued?.length || 0, 0, 'a cancelled schedule must not be re-queued by the user');
   const { data: remainsCancelled, error: statusError } = await userA.from('publications')
     .select('status').eq('id', publication.id).single();
   if (statusError) throw statusError;
@@ -109,8 +114,9 @@ try {
   const { error: directClipDeleteError } = await userA.from('clips').delete().eq('id', clipId);
   assert.ok(directClipDeleteError, 'clients must not delete clip metadata outside parent-batch cleanup');
 
-  console.log('PASS: schedules are isolated, cancellation is final for clients, and clip rows reject direct deletion.');
+  console.log('PASS: publication rows are user-isolated, clients cannot write schedules directly, and clip rows reject direct deletion.');
 } finally {
+  if (publicationId) await service.from('publications').delete().eq('id', publicationId);
   if (objectPath) await userA.storage.from('clips').remove([objectPath]);
   if (batchId) await userA.from('batches').delete().eq('id', batchId);
   await userA.auth.signOut();

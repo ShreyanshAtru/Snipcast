@@ -4,7 +4,7 @@ Snipcast turns a video on a user's computer into short vertical clips, then will
 
 ## Current state
 
-The clipper runs locally. It uses native FFmpeg to create clips, tracks local batches, and writes a `handoff.json` containing clip paths, file sizes, SHA-256 checksums, and publishing metadata. Supabase email sign-in, user isolation, and direct resumable uploads of finished clips to private Storage are implemented. The hosted clip library and schedule editor are implemented in `hosted/`; apply their migration and complete the live two-user checkpoint using [`docs/HOSTED_SETUP.md`](docs/HOSTED_SETUP.md). YouTube OAuth and live publishing are not implemented yet.
+The clipper runs locally. It uses native FFmpeg to create clips, tracks local batches, and writes a `handoff.json` containing clip paths, file sizes, SHA-256 checksums, and publishing metadata. Finished clips upload to private Supabase Storage. The hosted Vercel app provides account sign-in, the cloud library, YouTube OAuth, multi-channel selection, and the scheduling UI. Scheduling is dispatched through Inngest; a server-only worker uploads clips to YouTube using resumable chunks and schedules them private until their release time. Apply the migrations and complete the deployment checks in [`docs/HOSTED_SETUP.md`](docs/HOSTED_SETUP.md).
 
 ## Publishing flow
 
@@ -13,12 +13,14 @@ Local Snipcast UI and FFmpeg
   → upload finished clips to a private Supabase Storage bucket
   → Supabase Postgres stores batches, schedules, and publishing state
   → hosted Snipcast UI lets the user manage and schedule their clips (implemented; live checkpoint pending)
-  → publisher worker uploads each clip to the user's connected YouTube channel (next tasks)
+  → hosted API validates a 15-minute to 12-hour publishing window and emits an Inngest event
+  → Inngest worker uploads resumable chunks to the user's connected YouTube channel
+  → YouTube keeps the upload private and makes it public at its scheduled release time
 ```
 
 Each user will sign in with Supabase Auth. Clips will live in one private bucket under a user-specific path such as `<user_id>/<batch_id>/<clip_id>.mp4`; Storage policies will restrict access to that user's files. Supabase login identifies the Snipcast user. Each user can connect multiple YouTube channels through separate Google OAuth grants and choose the destination channel for each scheduled clip.
 
-Vercel can host the Snipcast website and API. FFmpeg stays on the user's computer. A durable publisher worker will run scheduled uploads; the hosted website and Supabase database will store the schedule and job state. The worker must have reliable access to Supabase files and user-authorized YouTube credentials.
+Vercel hosts the Snipcast website and API. FFmpeg stays on the user's computer. Inngest durably runs the upload and waits for the release time; Supabase stores per-user clips, OAuth credentials (encrypted server-side), schedules, and publishing state. The browser never receives Google refresh tokens or resumable upload URLs.
 
 ## Run the current local app
 
@@ -42,6 +44,10 @@ Choose a source video and output directory, set a new folder name, clip length, 
 - `web/src/main.tsx`: current local React interface
 - `hosted/src/main.tsx`: hosted clip library and schedule editor
 - `hosted/api/youtube/`: Vercel OAuth, channel management, and token-refresh API handlers
+- `hosted/api/publications.ts`: authenticated schedule creation, edits, cancellation, and Inngest dispatch
+- `hosted/api/inngest.ts`: Inngest Vercel endpoint for the publisher function
+- `hosted/server/publication-worker.mjs`: resumable YouTube upload, release scheduling, and status reconciliation
+- `hosted/server/publications.mjs`: schedule payload validation and 12-hour window
 - `hosted/server/youtube.mjs`: Supabase user verification and encrypted Google-token helpers
 - `app/main.py`: local FastAPI routes for login, browsing, batches, clips, and handoff download
 - `app/service.py`: batch validation and creation
@@ -52,11 +58,11 @@ Choose a source video and output directory, set a new folder name, clip length, 
 - `app/google_oauth.py`, `app/google_drive.py`, `app/youtube.py`, `app/publisher.py`: local Google/publisher integration foundations, separate from the hosted YouTube OAuth flow
 - `docs/IMPLEMENTATION_TASKS.md`: prioritized build plan and first test checkpoint
 - `docs/SUPABASE_SETUP.md`: project configuration and two-user RLS checkpoint steps
-- `docs/HOSTED_SETUP.md`: hosted app setup and Task 3 schedule-isolation checkpoint
+- `docs/HOSTED_SETUP.md`: hosted app setup, YouTube OAuth, Inngest, and publishing checks
 - `supabase/migrations/202612110002_youtube_oauth_connections.sql`: private YouTube connections, OAuth state, and publication-channel ownership
 
 The older Drive-first proposal in `docs/system-design-drive-youtube.md` is superseded by the Supabase plan above and the implementation checklist.
 
 ## Validation
 
-Build the local frontend with `npm run build --prefix web` and the hosted frontend with `npm run build --prefix hosted`. Run backend tests with `python -m pytest` after installing the development test dependencies.
+Build the local frontend with `npm run build --prefix web` and the hosted frontend with `npm run build --prefix hosted`. Run hosted publisher tests with `node --test hosted/tests/*.test.mjs`. Run backend tests with `python -m pytest` after installing the development test dependencies.

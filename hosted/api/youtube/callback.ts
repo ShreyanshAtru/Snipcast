@@ -33,7 +33,9 @@ export default { async fetch(request: Request) {
     });
     if (!tokens.access_token || !tokens.refresh_token) return redirect('/?youtube_error=missing_refresh_token', pendingCookie());
     const scopes = String(tokens.scope || '').split(/\s+/).filter(Boolean);
-    if (!scopes.includes('https://www.googleapis.com/auth/youtube.upload') || !scopes.includes('https://www.googleapis.com/auth/youtube.readonly')) {
+    if (!scopes.includes('https://www.googleapis.com/auth/youtube.upload')
+      || !scopes.includes('https://www.googleapis.com/auth/youtube.readonly')
+      || !scopes.includes('https://www.googleapis.com/auth/youtube.force-ssl')) {
       return redirect('/?youtube_error=missing_scope', pendingCookie());
     }
 
