@@ -1,11 +1,14 @@
-import { adminClient, authenticatedUser, config, cookieValue, decryptSecret, encryptSecret, json, methodNotAllowed, pendingCookie, requireSameOrigin, withErrors, ApiError } from '../../server/youtube.mjs';
+import { adminClient, authenticatedUser, config, cookieValue, decryptSecret, encryptSecret, json, logServerError, methodNotAllowed, pendingCookie, requireSameOrigin, withErrors, ApiError } from '../../server/youtube.mjs';
 
 async function loadPending(request: Request, ownerId: string) {
   const id = cookieValue(request, 'snipcast_youtube_pending');
   if (!id) return null;
   const db = adminClient();
   const { data, error } = await db.from('youtube_oauth_pending').select('*').eq('id', id).eq('owner_id', ownerId).gt('expires_at', new Date().toISOString()).maybeSingle();
-  if (error) throw new ApiError(503, 'Could not load the pending YouTube authorization.');
+  if (error) {
+    logServerError('supabase.youtube_oauth.pending.load_failed', { ownerId }, error);
+    throw new ApiError(503, 'Could not load the pending YouTube authorization.');
+  }
   return data;
 }
 
@@ -19,7 +22,10 @@ export default { async fetch(request: Request) {
       if (pending) {
         const db = adminClient();
         const { error } = await db.from('youtube_oauth_pending').delete().eq('id', pending.id).eq('owner_id', user.id);
-        if (error) throw new ApiError(503, 'Could not clear the pending YouTube authorization.');
+        if (error) {
+          logServerError('supabase.youtube_oauth.pending.cancel_failed', { ownerId: user.id }, error);
+          throw new ApiError(503, 'Could not clear the pending YouTube authorization.');
+        }
       }
       return json({ cancelled: true }, 200, { 'Set-Cookie': pendingCookie() });
     }
@@ -44,9 +50,15 @@ export default { async fetch(request: Request) {
     });
     const db = adminClient();
     const { error } = await db.from('youtube_connections').upsert(rows, { onConflict: 'owner_id,channel_id' });
-    if (error) throw new ApiError(503, 'Could not save the selected YouTube channels.');
+    if (error) {
+      logServerError('supabase.youtube_connections.save_failed', { ownerId: user.id, selectedCount: requestedIds.length }, error);
+      throw new ApiError(503, 'Could not save the selected YouTube channels.');
+    }
     const { error: deleteError } = await db.from('youtube_oauth_pending').delete().eq('id', pending.id).eq('owner_id', user.id);
-    if (deleteError) throw new ApiError(503, 'Channels were saved, but pending authorization cleanup failed.');
+    if (deleteError) {
+      logServerError('supabase.youtube_oauth.pending.cleanup_failed', { ownerId: user.id }, deleteError);
+      throw new ApiError(503, 'Channels were saved, but pending authorization cleanup failed.');
+    }
     return json({ saved: requestedIds.length }, 200, { 'Set-Cookie': pendingCookie() });
-  });
+  }, request);
 } };

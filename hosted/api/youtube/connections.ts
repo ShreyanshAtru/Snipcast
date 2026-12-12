@@ -1,4 +1,4 @@
-import { adminClient, authenticatedUser, json, methodNotAllowed, withErrors } from '../../server/youtube.mjs';
+import { adminClient, authenticatedUser, json, logServerError, methodNotAllowed, withErrors } from '../../server/youtube.mjs';
 
 export default { async fetch(request: Request) {
   return withErrors(async () => {
@@ -9,7 +9,11 @@ export default { async fetch(request: Request) {
       db.from('youtube_connections').select('id,google_email,channel_id,channel_title,channel_thumbnail_url,scopes,status,connected_at').eq('owner_id', user.id).order('connected_at', { ascending: false }),
       db.from('publications').select('youtube_connection_id').eq('owner_id', user.id).in('status', ['queued', 'uploading', 'scheduled']),
     ]);
-    if (error || schedulesError) throw new Error('Could not load YouTube connection metadata.');
+    if (error || schedulesError) {
+      if (error) logServerError('supabase.youtube_connections.list_failed', { ownerId: user.id }, error);
+      if (schedulesError) logServerError('supabase.publication.connection_counts.load_failed', { ownerId: user.id }, schedulesError);
+      throw new Error('Could not load YouTube connection metadata.');
+    }
     const countByConnection = new Map<string, number>();
     (schedules || []).forEach((row: any) => { if (row.youtube_connection_id) countByConnection.set(row.youtube_connection_id, (countByConnection.get(row.youtube_connection_id) || 0) + 1); });
     return json({ accounts: (data || []).map((row: any) => ({
@@ -19,5 +23,5 @@ export default { async fetch(request: Request) {
       connectedAt: row.connected_at,
       scheduledCount: countByConnection.get(row.id) || 0,
     })) });
-  });
+  }, request);
 } };
