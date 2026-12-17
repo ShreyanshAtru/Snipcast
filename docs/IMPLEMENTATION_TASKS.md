@@ -41,7 +41,7 @@ The local clipper must not receive a Supabase service-role key or another user's
 
 **Checkpoint test:** the same account sees locally staged clips on the hosted site; a second account sees none of them. Create, edit, and cancel a schedule without uploading to YouTube yet.
 
-**Progress:** an independent Vite app now lives in `hosted/`. It uses the existing Supabase Auth project, reads only RLS-visible batches/staged clips/publications, creates short-lived signed clip download links, and lets users create, edit, and cancel queued publication records. Migration `202612100003_scheduled_publications.sql` creates the owner-linked publication table and restricts browser writes to future queued jobs and cancellation. Migration `202612110001_restrict_clip_row_deletes.sql` removes direct client deletion of clip rows. Publishing is intentionally not wired yet. Apply migrations 003 and 004, configure the hosted app, then run the two-account isolation and schedule CRUD checkpoint in `docs/HOSTED_SETUP.md` before starting Task 4.
+**Progress:** the hosted Vite app, owner-scoped clip library, schedule editor, and migrations are implemented. The publisher was added under Task 5; Task 3's remaining work is the live two-account visibility and schedule CRUD checkpoint. See `docs/HOSTED_SETUP.md` for the setup sequence.
 
 ## Task 4 — Connect a user's YouTube channel
 
@@ -55,7 +55,7 @@ The local clipper must not receive a Supabase service-role key or another user's
 
 **Checkpoint test:** connect two test YouTube channels to one Snipcast user, select a different channel for each of two scheduled clips, refresh both tokens, and disconnect one channel. Verify the other channel remains usable, existing schedules retain their selected connection state, and a second Snipcast user cannot read or use either connection.
 
-**Progress:** Vercel API handlers now implement authorization start/callback, one-time OAuth state validation, OpenID identity and YouTube channel discovery, multi-channel selection, server-side AES-256-GCM refresh-token encryption, owner-scoped connection listing, token refresh checks, and per-channel disconnect. Migration `202612110002_youtube_oauth_connections.sql` adds private connection/state tables and owner-matched publication channel references. The hosted schedule editor can pin a publication to a connected channel; disconnected schedules remain pinned. Apply the migration, configure Google and Vercel credentials in `docs/HOSTED_SETUP.md`, then run the two-channel Task 4 checkpoint before implementing Task 5 publishing.
+**Progress:** Vercel API handlers implement authorization start/callback, one-time OAuth state validation, OpenID identity and YouTube channel discovery, multi-channel selection, server-side AES-256-GCM refresh-token encryption, owner-scoped connection listing, token refresh checks, and per-channel disconnect. Migration `202612110002_youtube_oauth_connections.sql` adds private connection/state tables and owner-matched publication channel references. The hosted schedule editor pins publications to a selected channel. Google Console setup and the live multi-user, multi-channel checkpoint remain; the publisher is tracked under Task 5.
 
 ## Task 5 — Build the durable YouTube publisher
 
@@ -63,10 +63,12 @@ The local clipper must not receive a Supabase service-role key or another user's
 - Upload with the YouTube resumable upload API. Store upload session state, progress, and returned video ID.
 - For scheduled videos, upload as private with the intended future YouTube `publishAt` time; YouTube releases it at that time after processing.
 - Reconcile uncertain upload responses before retrying so a timeout cannot silently create a duplicate video.
-- Keep the worker separate from Vercel request handlers if a full video transfer can exceed function runtime limits.
+- Dispatch uploads through Inngest rather than holding the scheduling API request open. The current Vercel endpoint allows up to 300 seconds; revisit the runtime if real upload sizes exceed that limit despite resumable chunks.
 - Claim a due job with one atomic conditional update that includes `status = 'queued'` and the worker's due-window predicate, then use the returned row. Do not select a queued row, let the user edit/cancel it, and later claim it using stale schedule data. Choose the upload lead window so the transfer can finish before YouTube's future `publishAt` time.
 
 **Checkpoint test:** upload one private test clip, schedule one future release, interrupt and resume an upload, and verify the YouTube video ID and status are recorded.
+
+**Progress:** the Inngest endpoint and server-side publication worker are implemented in `hosted/api/inngest.ts` and `hosted/server/publication-worker.mjs`. Migrations `202612120001_publication_worker.sql` and `202612120002_service_role_clip_read.sql` add worker state and narrowly scoped service-role access. The live private-upload, recovery, and scheduled-release checkpoint remains pending.
 
 ## Task 6 — Reliability and release hardening
 
@@ -81,5 +83,5 @@ The local clipper must not receive a Supabase service-role key or another user's
 
 - Local FFmpeg clip creation and `handoff.json` export are implemented.
 - Postiz integration has been removed.
-- Supabase Auth is bridged into the local UI/API, and user-owned tables plus private Storage policies are in place. The live RLS test passed. Local-to-Supabase clip upload is implemented; its live upload/verification checkpoint is pending. Task 3's hosted app and migration are implemented; its live two-account/schedule CRUD checkpoint is pending. YouTube OAuth connection management and encrypted token persistence are implemented in `hosted/api/` and `hosted/server/`; Google Console setup and the live multi-user/two-channel checkpoint are pending. The YouTube publisher worker is not implemented.
-- Task 1 and the Task 2 implementation are complete. The Task 2 live upload/verification checkpoint, Task 3's live two-account/schedule CRUD checkpoint, and Task 4's live OAuth checkpoint are pending. Task 5 publishing remains unimplemented.
+- Supabase Auth is bridged into the local UI/API, and user-owned tables plus private Storage policies are in place. The live RLS test passed. Local-to-Supabase clip upload, the hosted app, YouTube OAuth connection management, and the Inngest publisher are implemented. Their remaining live upload, hosted isolation/scheduling, OAuth, and private publishing checkpoints are listed in `docs/VALIDATION.md`.
+- Task 1's live RLS checkpoint passed. Task 2's live upload/verification checkpoint, Task 3's hosted two-account/schedule checkpoint, Task 4's OAuth checkpoint, and Task 5's private end-to-end publishing checkpoint remain pending. Task 6 release hardening is outstanding.

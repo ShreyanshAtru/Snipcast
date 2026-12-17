@@ -18,13 +18,26 @@ flowchart TD
   Worker --> Manifest[handoff.json]
 ```
 
-The local app produces clips and uploads staged MP4s directly from the browser to the user's private Supabase Storage bucket. The handoff manifest contains local clip paths, hashes, sizes, and publication defaults. The hosted app in `hosted/` lists staged clips and stores schedule rows in Supabase; it does not publish to YouTube yet.
+The local app produces clips and uploads finished MP4s directly from the browser to the user's private Supabase Storage bucket. The handoff manifest contains local clip paths, hashes, sizes, and publication defaults. Video bytes do not pass through the local API or a Vercel Function.
 
-## Target publishing flow
+## Hosted library and publishing
 
-The hosted control plane and publication table use the same Supabase Auth identities as the local clipper. RLS scopes batches, clips, schedules, and private files to the signed-in user. Each Snipcast user can connect multiple YouTube channels through Google OAuth and choose a target channel for each publication. A separate durable worker streams staged clips from Supabase Storage to the selected channel. YouTube's `publishAt` field will handle future release times for private videos.
+The separate Vite app in `hosted/` reads the signed-in user's staged clips and publications. Vercel API handlers manage publication records and Google OAuth connections. Refresh tokens are encrypted on the server and are not sent to the browser. Each publication is pinned to an owner-matched YouTube connection.
 
-Supabase object paths, clip IDs, and checksums identify staged files; paths and filenames alone are not sufficient publication state. SQLite remains the local clipper's job database. Supabase Postgres holds hosted schedules, channel-to-user ownership, and publication state. Each publication must reference an owner-matched YouTube connection. Refresh tokens must be encrypted and remain server-side; the hosted browser uses only a publishable key.
+Supabase Postgres is the durable source for cloud clip metadata, OAuth connection ownership, publication state, and schedules. Inngest dispatches publisher work; the worker reads the staged object and channel selected by the owner. SQLite remains local job state and is not the hosted schedule database.
+
+```mermaid
+flowchart LR
+  Local[Local clipper] -->|upload| Storage[(Private Supabase Storage)]
+  Local -->|owner-scoped metadata| DB[(Supabase Postgres)]
+  Browser[Hosted React app] --> API[Vercel API]
+  API --> DB
+  API -->|dispatch| Inngest[Inngest]
+  Inngest --> Worker[Publication worker]
+  Worker -->|read staged clip| Storage
+  Worker -->|resumable upload and release time| YouTube[YouTube Data API]
+  Worker --> DB
+```
 
 ## Failure handling
 
@@ -32,6 +45,8 @@ Queue delivery can repeat, so local jobs use saved clip state and file locks to 
 
 ## Scope and hosting boundary
 
-Native paths only exist on the computer running the local API and worker; a hosted function cannot read a user's computer folder by accepting a path string. Supabase Storage is the shared handoff. Vercel can host the static hosted app and control-plane requests; the YouTube transfer should run in a separate worker with durable job claims and resumable upload state.
+Native paths exist only on the computer running the local app. Hosted code uses verified Supabase Storage object paths rather than accepting a local path. The Inngest worker handles YouTube transfer with durable publication state and resumable upload support.
 
-The local server binds to loopback, uses a password session, and restricts access to `MEDIA_ROOT`. Before multi-user hosting, add account ownership, encrypted credentials, upload grants, quotas, audit history, and a durable worker runtime.
+The local server binds to loopback, uses a password session, and restricts access to `MEDIA_ROOT`. The hosted browser uses only the Supabase publishable key; service-role credentials, Google client secrets, refresh tokens, and token-encryption keys remain server-side.
+
+See `docs/VALIDATION.md` for implementation and live-integration checkpoint status, and `docs/HOSTED_SETUP.md` for deployment configuration.

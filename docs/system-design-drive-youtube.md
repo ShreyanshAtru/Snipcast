@@ -1,7 +1,7 @@
 # Snipcast: Drive-to-YouTube publishing system design
 
-**Status:** Proposal for review  
-**Scope:** Implement a direct YouTube publishing flow. Keep FFmpeg clipping on the user's computer. Use Google Drive as the clip handoff and Vercel for the hosted control plane.
+**Status:** Superseded by the Supabase Storage implementation. Retained as historical design context.
+**Current design:** See [`ARCHITECTURE.md`](ARCHITECTURE.md), [`HOSTED_SETUP.md`](HOSTED_SETUP.md), and [`IMPLEMENTATION_TASKS.md`](IMPLEMENTATION_TASKS.md). The shipped handoff uses private Supabase Storage rather than Google Drive.
 
 ## 1. Summary
 
